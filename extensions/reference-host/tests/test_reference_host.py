@@ -1,5 +1,6 @@
 """Standard-library tests for the standalone reference host roles."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import host  # noqa: E402
+import launcher  # noqa: E402
 
 
 CONNECTION = "peer-0123456789abcdef0123456789abcdef"
@@ -452,6 +454,161 @@ class ReferenceHostTests(PeerCase):
             "binding": binding,
         })
         self.assertEqual(capture["binding"], dict(binding, file="foreign"))
+
+
+class BundleLauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name).resolve(strict=True)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def bundle(self, name="bundle"):
+        path = self.root / name
+        entry = host.create_trusted_bundle(path)
+        return path, entry
+
+    def write_manifest(self, path, value):
+        manifest = path / launcher.MANIFEST_NAME
+        manifest.write_text(json.dumps(value), encoding="utf-8")
+        manifest.chmod(0o600)
+
+    def test_trusted_bundle_discovers_fixed_entry_and_preserves_bytes(self):
+        path, entry = self.bundle()
+        source = entry.read_bytes()
+        discovered = launcher.discover(path)
+        self.assertIsNotNone(discovered)
+        self.assertEqual(discovered.path, entry)
+        self.assertEqual(discovered.text.encode("utf-8"), source)
+        self.assertEqual(discovered.size, len(source))
+        self.assertEqual(discovered.sha256, hashlib.sha256(source).hexdigest())
+        self.assertEqual(entry.read_bytes(), source)
+
+    def test_empty_bundle_is_not_installed_and_never_searches_workspace_or_path(self):
+        empty = self.root / "empty-bundle"
+        empty.mkdir(mode=0o700)
+        empty.chmod(0o700)
+        workspace = self.root / "workspace"
+        workspace.mkdir(mode=0o700)
+        decoy_path = self.root / "path-bin"
+        decoy_path.mkdir(mode=0o700)
+        marker = self.root / "decoy-ran"
+        host.create_decoy_host(workspace, "reference_host.py", marker)
+        host.create_decoy_host(workspace / "host", "reference-host", marker)
+        host.create_decoy_host(decoy_path, "reference-host", marker)
+        host.create_decoy_host(decoy_path, "reference_host.py", marker)
+        (workspace / launcher.MANIFEST_NAME).write_text(
+            json.dumps({"v": 1, "sha256": "0" * 64, "bytes": 1}),
+            encoding="utf-8",
+        )
+        old_cwd = os.getcwd()
+        old_path = os.environ.get("PATH")
+        try:
+            os.chdir(workspace)
+            os.environ["PATH"] = str(decoy_path)
+            self.assertIsNone(launcher.discover(empty))
+            valid, _ = self.bundle("valid-bundle")
+            self.assertIsNotNone(launcher.discover(valid))
+            self.assertFalse(marker.exists())
+        finally:
+            os.chdir(old_cwd)
+            if old_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = old_path
+
+    def test_relative_missing_symlink_and_writable_bundles_fail_closed(self):
+        path, _ = self.bundle("bundle")
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(os.path.relpath(path))
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(self.root / "missing-bundle")
+        link = self.root / "link-bundle"
+        link.symlink_to(path, target_is_directory=True)
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(link)
+        path.chmod(0o770)
+        try:
+            with self.assertRaises(launcher.BundleError):
+                launcher.discover(path)
+        finally:
+            path.chmod(0o700)
+
+    def test_manifest_shape_digest_size_and_partial_bundle_fail_closed(self):
+        path, entry = self.bundle("bundle")
+        original = {
+            "v": 1,
+            "sha256": hashlib.sha256(entry.read_bytes()).hexdigest(),
+            "bytes": entry.stat().st_size,
+        }
+        for invalid in [
+            dict(original, v=2),
+            dict(original, v=True),
+            dict(original, v=1.0),
+            dict(original, extra=True),
+            dict(original, sha256="A" * 64),
+            dict(original, sha256="0" * 64),
+            dict(original, bytes=original["bytes"] + 1),
+            dict(original, bytes=True),
+        ]:
+            self.write_manifest(path, invalid)
+            with self.assertRaises(launcher.BundleError):
+                launcher.discover(path)
+
+        manifest = path / launcher.MANIFEST_NAME
+        manifest.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
+        manifest.chmod(0o600)
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(path)
+
+        manifest = path / launcher.MANIFEST_NAME
+        manifest.write_text(
+            '{"v":1,"v":1,"sha256":"%s","bytes":%d}' % (original["sha256"], original["bytes"]),
+            encoding="utf-8",
+        )
+        manifest.chmod(0o600)
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(path)
+
+        manifest.write_bytes(b" " * (launcher.MAX_MANIFEST + 1))
+        manifest.chmod(0o600)
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(path)
+
+        path2, entry2 = self.bundle("bundle-oversized-host")
+        entry2.write_bytes(b"x" * (launcher.MAX_HOST + 1))
+        entry2.chmod(0o600)
+        self.write_manifest(path2, {"v": 1, "sha256": "0" * 64, "bytes": launcher.MAX_HOST})
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(path2)
+
+        fifo_bundle = self.root / "fifo-bundle"
+        fifo_bundle.mkdir(mode=0o700)
+        fifo_bundle.chmod(0o700)
+        os.mkfifo(fifo_bundle / launcher.MANIFEST_NAME, 0o600)
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(fifo_bundle)
+
+        self.write_manifest(path, original)
+        manifest.unlink()
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(path)
+
+        entry.unlink()
+        self.assertIsNone(launcher.discover(path))
+
+        path2, entry2 = self.bundle("bundle-symlink-entry")
+        payload = entry2.read_bytes()
+        entry2.unlink()
+        entry2.symlink_to(host.PEER_SOURCE)
+        self.write_manifest(path2, {
+            "v": 1,
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "bytes": len(payload),
+        })
+        with self.assertRaises(launcher.BundleError):
+            launcher.discover(path2)
 
 
 if __name__ == "__main__":

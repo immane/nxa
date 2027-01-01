@@ -25,6 +25,10 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import launcher  # noqa: E402
 PEER_SOURCE = ROOT / "reference_host.py"
 FIXTURE_DIR = ROOT / "fixtures"
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -125,15 +129,15 @@ def verify_binary(binary, digest):
         fail("candidate binary digest mismatch")
 
 
-def install_binding(root, fixture, binding, index):
+def install_binding(root, fixture, binding, index, source_text=None):
     directory = root / "peers" / ("%02d-%s" % (index, binding["principal"]))
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     directory.chmod(0o700)
     if any(character.isspace() for character in sys.executable):
         fail("reference interpreter path cannot be represented in a shebang")
-    source = PEER_SOURCE.read_text(encoding="utf-8")
+    source = PEER_SOURCE.read_text(encoding="utf-8") if source_text is None else source_text
     _, separator, remainder = source.partition("\n")
-    if not separator:
+    if not separator or not source.startswith("#!"):
         fail("reference peer source is invalid")
     peer = directory / "peer"
     peer.write_text("#!%s -I\n%s" % (sys.executable, remainder), encoding="utf-8")
@@ -233,35 +237,64 @@ def check_trace_isolation(events, fixture):
 
 
 class Server:
-    def __init__(self, binary, root, fixture, server_args, digest=None, env_extra=None, refuse_without_auth=False):
+    def __init__(
+        self,
+        binary,
+        root,
+        fixture,
+        server_args,
+        digest=None,
+        env_extra=None,
+        refuse_without_auth=False,
+        bundle_root=None,
+    ):
         self.binary = binary
         self.root = root
         self.fixture = fixture
         self.token = secrets.token_hex(32)
         self.traces = {}
-        bindings = []
-        for index, binding in enumerate(fixture["bindings"], 1):
-            launch, trace = install_binding(root, fixture, binding, index)
-            bindings.append(launch)
-            self.traces[binding["principal"]] = TraceLog(trace)
-        self.spec = {
-            "provider": fixture["provider"],
-            "model": fixture["model"],
-            "bindings": bindings,
-        }
+        bundled = launcher.discover(bundle_root) if bundle_root is not None else None
+        if bundle_root is not None:
+            peer_mode = bundled is not None
+            if peer_mode and fixture is None:
+                fail("a fixture is required when a bundled host is installed")
+            if not peer_mode and fixture is not None:
+                fail("the explicit bundle has no installed reference host")
+        else:
+            peer_mode = fixture is not None
+            bundled = None
+        self.bundle = bundled
+        self.peer_mode = peer_mode
+        if peer_mode:
+            source_text = bundled.text if bundled is not None else None
+            bindings = []
+            for index, binding in enumerate(fixture["bindings"], 1):
+                launch, trace = install_binding(root, fixture, binding, index, source_text)
+                bindings.append(launch)
+                self.traces[binding["principal"]] = TraceLog(trace)
+            self.spec = {
+                "provider": fixture["provider"],
+                "model": fixture["model"],
+                "bindings": bindings,
+            }
+        else:
+            self.spec = None
         env = {"HOME": str(root), "TEST_OPERATOR": self.token}
         if env_extra:
             env.update(env_extra)
         self.env = env
-        base = [
-            str(binary),
-            "server",
-            "--peer-runtime",
-            json.dumps(self.spec, separators=(",", ":")),
-            "--port",
-            "0",
-            *server_args,
-        ]
+        if peer_mode:
+            base = [
+                str(binary),
+                "server",
+                "--peer-runtime",
+                json.dumps(self.spec, separators=(",", ":")),
+                "--port",
+                "0",
+                *server_args,
+            ]
+        else:
+            base = [str(binary), "server", "--port", "0", *server_args]
         if refuse_without_auth:
             verify_binary(binary, digest)
             refusal = subprocess.run(base, cwd=root, env=env, capture_output=True, timeout=15)
@@ -1187,6 +1220,36 @@ def run_composition_revoked(binary, digest):
             server.close()
 
 
+def check_tools_run(server, fixture, workspace):
+    session = server.post(
+        "/sessions",
+        {"project": "default", "provider": "broker", "model": "m"},
+        expected=201,
+    )
+    execution = session.get("execution")
+    if execution != {"backend": "external", "backend_id": "reference", "permission_mode": None}:
+        fail("dynamic tool session execution report mismatch")
+    sid = session.get("session")
+    accepted = server.post("/sessions/%s/runs" % sid, {"input": "read"}, expected=201)
+    run = accepted.get("run")
+    conn, response = server.open_events(sid, run)
+    try:
+        completed_sse(response.read(), "tool run", run)
+    finally:
+        conn.close()
+    provider_events = server.traces["provider-peer"].events()
+    check_trace_isolation(provider_events, fixture)
+    if not any(event.get("action") == "open" for event in provider_events if event.get("event") == "callback"):
+        fail("provider callback did not run")
+    tools_events = server.traces["tools-peer"].events()
+    check_trace_isolation(tools_events, fixture)
+    actions = [event.get("action") for event in tools_events if event.get("event") == "callback"]
+    if actions != ["open", "pull", "pull", "close"]:
+        fail("tool pull callback sequence mismatch")
+    if any(event.get("event") == "callback" and event.get("status") == "failed" for event in tools_events):
+        fail("tool callback failed")
+
+
 def run_tools(binary, digest):
     fixture = load_fixture("tools")
     with tempfile.TemporaryDirectory() as temporary:
@@ -1201,35 +1264,204 @@ def run_tools(binary, digest):
             digest=digest,
         )
         try:
-            session = server.post(
-                "/sessions",
-                {"project": "default", "provider": "broker", "model": "m"},
-                expected=201,
-            )
-            execution = session.get("execution")
-            if execution != {"backend": "external", "backend_id": "reference", "permission_mode": None}:
-                fail("dynamic tool session execution report mismatch")
-            sid = session.get("session")
-            accepted = server.post("/sessions/%s/runs" % sid, {"input": "read"}, expected=201)
-            run = accepted.get("run")
-            conn, response = server.open_events(sid, run)
-            try:
-                completed_sse(response.read(), "tool run", run)
-            finally:
-                conn.close()
-            provider_events = server.traces["provider-peer"].events()
-            check_trace_isolation(provider_events, fixture)
-            if not any(event.get("action") == "open" for event in provider_events if event.get("event") == "callback"):
-                fail("provider callback did not run")
-            tools_events = server.traces["tools-peer"].events()
-            check_trace_isolation(tools_events, fixture)
-            actions = [event.get("action") for event in tools_events if event.get("event") == "callback"]
-            if actions != ["open", "pull", "pull", "close"]:
-                fail("tool pull callback sequence mismatch")
-            if any(event.get("event") == "callback" and event.get("status") == "failed" for event in tools_events):
-                fail("tool callback failed")
+            check_tools_run(server, fixture, workspace)
         finally:
             server.close()
+
+
+def create_trusted_bundle(root, marker_line=None):
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    host_directory = root / "host"
+    host_directory.mkdir(mode=0o700)
+    host_directory.chmod(0o700)
+    data = PEER_SOURCE.read_bytes()
+    if marker_line is not None:
+        first, separator, remainder = data.partition(b"\n")
+        if not separator:
+            fail("reference peer source is invalid")
+        data = first + b"\n" + marker_line.encode("utf-8") + b"\n" + remainder
+    entry = host_directory / "reference-host"
+    entry.write_bytes(data)
+    entry.chmod(0o600)
+    manifest = root / launcher.MANIFEST_NAME
+    manifest.write_text(
+        json.dumps(
+            {"v": 1, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)},
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    manifest.chmod(0o600)
+    return entry
+
+
+def create_decoy_host(directory, name, marker):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    path = directory / name
+    path.write_text(
+        "#!%s -I\nfrom pathlib import Path\nPath(%r).write_text('ran', encoding='utf-8')\nraise SystemExit(1)\n"
+        % (sys.executable, str(marker)),
+        encoding="utf-8",
+    )
+    path.chmod(0o700)
+
+
+def run_bundled_host(binary, digest):
+    fixture = load_fixture("tools")
+    marker_line = "# reference-host trusted bundle fixture provenance marker"
+    if marker_line in PEER_SOURCE.read_text(encoding="utf-8"):
+        fail("bundle provenance marker collides with repository source")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        bundle_root = root / "trusted-bundle"
+        bundle_entry = create_trusted_bundle(bundle_root, marker_line)
+        bundled = launcher.discover(bundle_root)
+        if bundled is None or bundled.path != bundle_entry:
+            fail("explicit trusted bundle host was not discovered")
+        if bundled.sha256 != hashlib.sha256(bundle_entry.read_bytes()).hexdigest():
+            fail("explicit trusted bundle host digest mismatch")
+        if marker_line not in bundled.text:
+            fail("trusted bundle provenance marker is missing")
+        marker = root / "decoy-ran"
+        decoy_path = root / "decoy-bin"
+        create_decoy_host(workspace, "reference_host.py", marker)
+        create_decoy_host(workspace / "host", "reference-host", marker)
+        create_decoy_host(decoy_path, "reference-host", marker)
+        create_decoy_host(decoy_path, "reference_host.py", marker)
+        (workspace / launcher.MANIFEST_NAME).write_text(
+            json.dumps({"v": 1, "sha256": "0" * 64, "bytes": 1}),
+            encoding="utf-8",
+        )
+        server = Server(
+            binary,
+            root,
+            fixture,
+            ["--tools", "real", "--permission-mode", "strict", "--tools-root", str(workspace)],
+            digest=digest,
+            bundle_root=bundle_root,
+            env_extra={"PATH": str(decoy_path)},
+        )
+        try:
+            if server.bundle is None or server.bundle.sha256 != bundled.sha256:
+                fail("server did not use the explicit bundled host")
+            if not server.peer_mode:
+                fail("explicit bundled host did not enable peer mode")
+            for index, binding in enumerate(fixture["bindings"], 1):
+                peer = root / "peers" / ("%02d-%s" % (index, binding["principal"])) / "peer"
+                expected_source = "#!%s -I\n%s" % (
+                    sys.executable,
+                    bundled.text.partition("\n")[2],
+                )
+                staged = peer.read_text(encoding="utf-8") if peer.is_file() else ""
+                if staged != expected_source or marker_line not in staged:
+                    fail("staged peer did not come from the trusted bundle")
+                if workspace in peer.parents:
+                    fail("staged peer was placed inside the project")
+            check_tools_run(server, fixture, workspace)
+            if marker.exists():
+                fail("bundle launch executed a workspace or PATH decoy host")
+        finally:
+            server.close()
+
+
+def run_no_peer(binary, digest):
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        empty_bundle = root / "empty-bundle"
+        empty_bundle.mkdir(mode=0o700)
+        empty_bundle.chmod(0o700)
+        if launcher.discover(empty_bundle) is not None:
+            fail("empty trusted bundle reported an installed host")
+        marker = root / "decoy-ran"
+        decoy_path = root / "decoy-bin"
+        create_decoy_host(workspace, "reference_host.py", marker)
+        create_decoy_host(workspace / "host", "reference-host", marker)
+        create_decoy_host(decoy_path, "reference-host", marker)
+        create_decoy_host(decoy_path, "reference_host.py", marker)
+        implicit_bundle = workspace / "implicit-bundle"
+        implicit_entry = create_trusted_bundle(implicit_bundle)
+        implicit_source = implicit_entry.read_bytes()
+        provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockProvider)
+        provider.requests = []
+        thread = threading.Thread(target=provider.serve_forever, daemon=True)
+        thread.start()
+        try:
+            config = root / "config.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "revision": 2,
+                        "favourites": [],
+                        "recent": [],
+                        "providers": [{
+                            "id": "mock",
+                            "display_name": "Mock",
+                            "adapter": "direct",
+                            "protocol": "chat_completions",
+                            "endpoint": "http://127.0.0.1:%d/v1" % provider.server_port,
+                            "credential": {"env": "TEST_PROVIDER"},
+                            "default_model": "mock-model",
+                        }],
+                        "models": [{"id": "m", "provider": "mock", "name": "mock-model"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            server = Server(
+                binary,
+                root,
+                None,
+                [
+                    "--config", str(config),
+                    "--tools", "real",
+                    "--strict-tools",
+                    "--tools-root", str(workspace),
+                    "--session-store", str(root / "sessions"),
+                ],
+                digest=digest,
+                bundle_root=empty_bundle,
+                env_extra={"TEST_PROVIDER": secrets.token_hex(32), "PATH": str(decoy_path)},
+            )
+            try:
+                if server.peer_mode or server.traces:
+                    fail("no-peer Core started a peer binding")
+                if any(argument == "--peer-runtime" for argument in server.args):
+                    fail("no-peer Core received a runtime peer launch document")
+                for path, expected in [("/health", 200), ("/sessions", 401)]:
+                    actual = server.raw_status("GET", path, auth=False)
+                    if actual != expected:
+                        fail("no-peer Core route isolation mismatch")
+                session = server.post(
+                    "/sessions",
+                    {"project": "default", "provider": "mock", "model": "m"},
+                    expected=201,
+                )
+                sid = session.get("session")
+                accepted = server.post("/sessions/%s/runs" % sid, {"input": "test message"}, expected=201)
+                run = accepted.get("run")
+                conn, response = server.open_events(sid, run)
+                try:
+                    completed_sse(response.read(), "no-peer run", run)
+                finally:
+                    conn.close()
+                if len(provider.requests) != 1:
+                    fail("no-peer Core did not complete an independent model run")
+                if marker.exists():
+                    fail("no-peer Core executed a workspace or PATH decoy host")
+                if implicit_entry.read_bytes() != implicit_source:
+                    fail("no-peer Core modified an unselected workspace bundle")
+            finally:
+                server.close()
+        finally:
+            provider.shutdown()
+            provider.server_close()
 
 
 def run_transfer(binary, digest):
@@ -1348,6 +1580,8 @@ def main(argv):
         ("tracked-allow", lambda b, d: run_tracked(b, d, "tracked-allow")),
         ("tracked-deny", lambda b, d: run_tracked(b, d, "tracked-deny")),
         ("tracked-bad-ack", lambda b, d: run_tracked(b, d, "tracked-bad-ack")),
+        ("bundled-host", run_bundled_host),
+        ("no-peer", run_no_peer),
     ]
     if failures:
         scenarios.extend([
@@ -1370,7 +1604,7 @@ def main(argv):
     except Exception:
         traceback.print_exc()
         return 1
-    print("Reference host: runtime, composition, provider, approval, tool, tracked write, restore and operator routes PASS", [name for name, _ in scenarios])
+    print("Reference host: runtime, composition, provider, approval, tool, tracked write, restore, operator and bundle routes PASS", [name for name, _ in scenarios])
     return 0
 
 

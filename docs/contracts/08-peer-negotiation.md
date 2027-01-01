@@ -382,8 +382,8 @@ provider identities must never be combined to fit an offer limit.
   authentication. Revocation serializes with disconnect and, before returning
   success, withholds all of that binding's capabilities, clears its pending
   callbacks and shuts down its socket; child termination and reaping complete
-  asynchronously on the reader thread and cannot restore authority.
-  a pending decision fails closed with `provider-revoked`. No other binding or
+  asynchronously on the reader thread and cannot restore authority. A pending
+  decision fails closed with `provider-revoked`. No other binding or
   server authority is changed, and a later request cannot reuse the revoked
   binding. Mandatory approval and review adapters remain installed from the
   immutable launch configuration after revocation, so later runs in existing

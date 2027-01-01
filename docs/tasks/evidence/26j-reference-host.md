@@ -63,21 +63,21 @@ On macOS arm64, 2027-01-01, against the development multicall built with
 
 ```sh
 python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v
-# 13 tests passed
+# 17 tests passed, including trusted-bundle discovery and refusal cases
 
 /usr/bin/python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -q
-# Python 3.9.6: 13 tests passed
+# Python 3.9.6: 17 tests passed
 
 python3 -B extensions/reference-host/host.py target/debug/nxa
 # PASS: limits, runtime, approval-allow-deny, tools, tracked-allow,
-# tracked-deny, tracked-bad-ack
+# tracked-deny, tracked-bad-ack, bundled-host, no-peer
 
 python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
 # PASS: adds approval-timeout, approval-malformed, approval-disconnect,
-# approval-revoked, composition-revoked, transfer
+# approval-revoked, composition-revoked, transfer (15 scenarios total)
 
 /usr/bin/python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
-# Python 3.9.6: same scenarios PASS
+# Python 3.9.6: same 15 scenarios PASS
 
 cargo fmt --all -- --check
 cargo test --release --locked --offline -p nxa-server --lib server::peer
@@ -110,10 +110,18 @@ multicall from the current worktree:
 | `approval-disconnect` | The approval peer closes once after receiving the callback without sending a result, recording the same callback ID. SSE reports one denied tool outcome and no prompt or retry; backend callbacks never run. |
 | `approval-revoked` (`--failures`) | The approval peer withholds its reply. The authenticated operator route rejects unauthenticated (401) and wrong-binding (403) requests, revokes the approval binding once (200) and rejects a repeat (409). The pending decision denies without a cancellation frame, the exact `event=peer.decision outcome=denied reason=provider-revoked` audit record appears, backend callbacks never run and no local file is created. A second run in the same session and a run in a new session each report a distinct `reason=not-delegated` record and deny `NotStarted`/`HostObserved` without prompts or backend execution. |
 | `composition-revoked` (`--failures`) | A run completes while `review.result.v1` is active. After authenticated operator revocation of the composition binding, a second run in the same session and a run in a new session both reach terminal `refused` without `approval-required`; the required review hook remains installed and the provider closes every turn exactly once. |
+| `bundled-host` | The launcher discovers the fixed host entry only from an explicit canonical trusted bundle directory with a closed manifest (`v:1`, SHA-256 and byte count). Workspace and `PATH` decoys plus an implicit workspace manifest are ignored. The bundle source carries a unique harmless provenance marker that survives staging into private per-binding directories outside the project; the `tools` run completes and no decoy marker is created. Relative, missing, symlinked or group/world-writable bundle locations, a blocking FIFO manifest, malformed/duplicate-key/deeply nested/boolean or float version/oversized manifests and entries, and partial or mismatched bundles fail closed in unit tests. Path validation assumes stable ancestor directories; production reuse should use descriptor-relative traversal. |
+| `no-peer` | An explicit trusted empty bundle reports no installed host, so Core starts without `--peer-runtime`, peer bindings or traces. `/health` is 200, unauthenticated `/sessions` is 401, and an authenticated session completes an independent loopback provider run. Workspace and `PATH` decoys remain unexecuted; a valid but unselected bundle placed inside the workspace is not selected or started and its entry is unchanged (file-read access is not instrumented). |
+
+The optional bundled-host slice leaves Core unchanged. The committed
+revocation lifecycle corrections (checking live availability before setting the
+revoked flag, serializing `stop()` and `revoke()` under the lifecycle lock,
+documenting asynchronous child reaping, and exact audit-record matching) remain
+covered by the 39 release `server::peer` tests and the `--failures` scenarios.
 
 The host driver exposes these approval faults through `--failures` and keeps
-the default scenario set fast. `limits` and `approval-allow-deny` are part of
-the default set. The driver parses SSE frames and traces strictly, requires
+the default scenario set fast. `limits`, `approval-allow-deny`, `bundled-host`
+and `no-peer` are part of the default set. The driver parses SSE frames and traces strictly, requires
 every event to belong to the requested run, matches complete `peer.decision`
 denial records rather than arbitrary substrings, rejects prompt/error/retry/
 unexpected-callback traces, and has negative unit tests for malformed frames,
@@ -136,8 +144,10 @@ recorded.
   revocation while a call is pending are now exercised against the dedicated
   process and audit log. This preparation introduced a Core operator route
   (`POST /peer/operator/revoke`) and therefore requires new release artifacts
-  and measurements before any candidate pin. Other callback failure modes,
-  stale/incompatible versions and feature variants remain for 26L/26K. No 26K
-  row is claimed complete.
-- Task 27 manifest discovery, installation, upgrade/removal, production
-  registry and package manager behavior are intentionally absent.
+  and measurements before any candidate pin. The optional bundled-host proof
+  is a trusted test-launcher path: it stages only a validated explicit bundle
+  host and leaves Core untouched when no host is installed. It is not Task 27
+  host discovery, installation, upgrade/removal, a production registry or a
+  package manager; those remain intentionally absent. Other callback failure
+  modes, stale/incompatible versions and feature variants remain for 26L/26K.
+  No 26K row is claimed complete.

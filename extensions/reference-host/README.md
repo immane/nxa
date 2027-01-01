@@ -40,14 +40,27 @@ host.
     after composition-binding revocation; later runs in existing and new
     sessions refuse instead of completing.
   - `transfer.json` — local Development `host_exec` foreground transfer fixture.
-- `host.py` — minimal trusted-side driver. It verifies an optional candidate
-  SHA-256, installs copy-only role executables in `0700` directories outside the
-  disposable project, writes the role configuration, starts the dedicated
-  server, drives authenticated operator HTTP routes (including binding
-  revocation), parses SSE/traces strictly and checks server audit reasons. It
-  never gives the reference peer an operator token.
+- `launcher.py` — explicit optional bundle discovery. A bundle is a canonical
+  absolute directory owned by the current user and not group/world writable,
+  containing a closed `reference-host-bundle.json` manifest
+  (`{"v":1,"sha256":"<64 lowercase hex>","bytes":<n>}`) and the fixed host entry
+  `host/reference-host`. Missing manifest and fixed entry means no host is
+  installed; a partial, malformed, symlinked or mismatched bundle fails closed.
+  Only the explicitly selected directory is read; the workspace, `PATH`,
+  environment and default locations are never searched. Path validation assumes
+  the selected bundle's ancestor directories remain stable for the selection;
+  production reuse should use descriptor-relative traversal.
+- `host.py` — minimal trusted-side driver and launcher path. It verifies an
+  optional candidate SHA-256, installs copy-only role executables in `0700`
+  directories outside the disposable project from either the repository source
+  or the validated explicit bundle, writes the role configuration, starts the
+  dedicated server only when a host is installed, drives authenticated operator
+  HTTP routes (including binding revocation), parses SSE/traces strictly and
+  checks server audit reasons. It never gives the reference peer an operator
+  token.
 - `tests/test_reference_host.py` — standard-library unit tests that run the
-  installed role executable directly with a fake engine.
+  installed role executable directly with a fake engine and reject untrusted
+  or partial bundles.
 
 ## Roles and determinism
 
@@ -96,9 +109,13 @@ python3 -B extensions/reference-host/host.py target/debug/nxa --failures --trans
 ```
 
 `--digest SHA256` checks the candidate payload on every launch; it is the hook
-for pinning the signed candidate in 26J.5. `--failures` adds the approval
-timeout, malformed-reply, disconnect and operator-revocation scenarios; the
-default run keeps the fast deterministic scenarios. On macOS, build with
+for pinning the signed candidate in 26J.5. The default run includes
+`bundled-host` (discover and start the peer only from an explicit trusted
+bundle while workspace and `PATH` decoys stay untouched) and `no-peer` (Core
+starts and completes an independent model run with no host installed and
+without selecting implicit locations, including workspace decoys and an
+unselected valid bundle). `--failures` adds the approval timeout,
+malformed-reply, disconnect and operator-revocation scenarios. On macOS, build with
 `cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
 before using `--transfer`.
 
@@ -108,8 +125,11 @@ activates this host.
 
 ## Limitations
 
-This host covers the runtime adapters implemented through 26J.3. It does not
-claim a signed candidate digest, DMG size, 26K matrix row, Task 27 manifest or
-installation lifecycle, Linux/Windows launch verification, or a production
-durable backend. The external backend fixture simulates compare-and-swap in the
-reference process; persistence across restart is out of scope.
+This host covers the runtime adapters implemented through 26J.3 and the
+optional trusted-bundle test-launcher proof. It does not claim a signed
+candidate digest, DMG size, 26K matrix row, Task 27 manifest or installation
+lifecycle, Linux/Windows launch verification, or a production durable backend.
+The bundled-host layout here is a disposable test fixture, not a production
+package manager or auto-discovery feature. The external backend fixture
+simulates compare-and-swap in the reference process; persistence across restart
+is out of scope.
