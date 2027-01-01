@@ -338,6 +338,19 @@ and fixtures in the contracts before freezing them.
 - [ ] **26J — Reference host.** Supply a minimal out-of-process test peer
   with no private crate access, package manager or production registry.
   Pin the signed candidate's digest and run all cases against that same binary.
+  [Read-only architecture pre-review](evidence/26j-architecture-prereview.md):
+  the signed baseline verifies, but the public runtime connection boundary
+  must be completed before the 26K matrix can run against one pinned binary.
+  [26J.0–J.2 checkpoint](evidence/26j-connection.md): the first scoped
+  saved-revision read and disclosure callback passed on both signed payloads.
+  Full DMG failed the size gate at 1,476,890 B; optimization is deferred.
+  [26J.3 runtime adapters](evidence/26j-connection.md#26j3-runtime-adapters)
+  add dedicated live control, callbacks and authenticated operator actions.
+  [26J.4 reference host](evidence/26j-reference-host.md) implements the
+  independent standard-library peer, deterministic fixtures, host driver and
+  focused unit/process checks on a development build. J.5 still pins one
+  signed candidate digest, runs the external matrix against it and completes
+  joint security review.
 - [ ] **26K — External acceptance.** Record command, platform, artifact,
   result and evidence for each row. If a case needs a core change, rebuild
   and rerun the matrix before freezing.
