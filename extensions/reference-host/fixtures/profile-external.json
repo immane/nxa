@@ -30,7 +30,7 @@
         "input": "profile request",
         "profile": "review",
         "expect_empty_list": true,
-        "expect_tool_finished": 4,
+        "expect_tool_finished": 5,
         "expect_no_approval_prompt": true,
         "expect_terminal": "completed"
       }
@@ -47,11 +47,12 @@
       ],
       "behavior": {
         "profile": {
-          "read_only": true,
-          "delegate": false,
+          "read_only": false,
+          "delegate": true,
           "tools": [
             "host_read",
-            "delegate_start"
+            "delegate_start",
+            "unregistered_tool"
           ],
           "model": "m"
         },
@@ -125,6 +126,13 @@
                     "arguments_json": "{\"role\":\"explore\",\"task\":\"PROFILE_DELEGATE_TASK\",\"delivery\":\"await\"}"
                   },
                   {
+                    "type": "tool_call_ready",
+                    "item_key": "unknown",
+                    "provider_ref": "ref-unknown",
+                    "tool_name": "unregistered_tool",
+                    "arguments_json": "{}"
+                  },
+                  {
                     "type": "turn_finished",
                     "reason": "tool_calls",
                     "usage": {
@@ -176,14 +184,15 @@
               "assistant_denied_call",
               "host_write",
               "host_exec",
-              "delegate_start"
+              "delegate_start",
+              "unregistered_tool"
             ],
             "expect_agent_contains": [
               "PROFILE_REVIEW_INSTRUCTION",
               "PROFILE_SKILL_BODY"
             ],
             "expect_request_counts": {
-              "assistant_denied_call": 3,
+              "assistant_denied_call": 4,
               "seed-content": 1
             }
           }

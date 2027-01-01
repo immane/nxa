@@ -764,6 +764,8 @@ pub struct Server {
     /// Optional catalog file. `None` keeps project additions in memory.
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
+    #[cfg(unix)]
+    pub(crate) auth_token_env: Option<String>,
     extension_control: Option<Arc<dyn extension::Adapter>>,
     #[cfg(unix)]
     peer_target: Option<(String, String)>,
@@ -1029,6 +1031,8 @@ impl Server {
             projects: Mutex::new(ProjectCatalog::default()),
             projects_path: None,
             auth_token: None,
+            #[cfg(unix)]
+            auth_token_env: None,
             extension_control: None,
             #[cfg(unix)]
             peer_target: None,
@@ -2251,9 +2255,11 @@ impl Server {
             windows_beta: self.windows_beta.as_ref(),
             desktop_launcher: self.desktop_launcher,
         };
-        #[cfg(all(unix, feature = "container"))]
-        let mut assembly = nxa_bootstrap::session::SessionAssembly::prepare_with_allocation(
+        let mut assembly = nxa_bootstrap::session::SessionAssembly::prepare_with_launch_options(
             request,
+            #[cfg(unix)]
+            self.auth_token_env.as_deref(),
+            #[cfg(all(unix, feature = "container"))]
             match (project_root, &self.catalog_containers) {
                 (Some(_), Some(manager)) => {
                     Some((manager, nxa_container::ContainerAllocation::Dedicated))
@@ -2264,8 +2270,6 @@ impl Server {
                     .map(|(manager, mode)| (manager, *mode)),
             },
         )?;
-        #[cfg(not(all(unix, feature = "container")))]
-        let mut assembly = nxa_bootstrap::session::SessionAssembly::prepare(request)?;
         #[cfg(any(test, feature = "testing"))]
         if self.scripted && matches!(self.tools_mode, ToolsMode::Disabled) {
             assembly.tools = nxa_fakes::session_tools();

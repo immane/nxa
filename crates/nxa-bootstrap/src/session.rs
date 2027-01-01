@@ -207,6 +207,25 @@ impl SessionAssembly {
             nxa_container::ContainerAllocation,
         )>,
     ) -> Result<Self, SessionBuildError> {
+        Self::prepare_with_launch_options(
+            request,
+            #[cfg(unix)]
+            None,
+            #[cfg(all(unix, feature = "container"))]
+            managed,
+        )
+    }
+
+    /// Exclude the server's bearer variable from native children without
+    /// changing the process environment or forwarding the credential itself.
+    pub fn prepare_with_launch_options(
+        request: SessionToolsRequest<'_>,
+        #[cfg(unix)] auth_token_env: Option<&str>,
+        #[cfg(all(unix, feature = "container"))] managed: Option<(
+            &nxa_container::ContainerManager,
+            nxa_container::ContainerAllocation,
+        )>,
+    ) -> Result<Self, SessionBuildError> {
         match request.mode {
             ToolsMode::Disabled => {
                 if request.project_root.is_some() {
@@ -238,8 +257,11 @@ impl SessionAssembly {
                     request.mutation_ownership.cloned(),
                 )
                 .map_err(|_| internal("native file tools are unavailable"))?;
-                let executor = nxa_tools::NativeExecutor::new(root)
+                let mut executor = nxa_tools::NativeExecutor::new(root)
                     .map_err(|_| internal("native executor unavailable"))?;
+                if let Some(name) = auth_token_env {
+                    executor = executor.without_env(name);
+                }
                 tools.push(ToolRegistration::process(std::sync::Arc::new(executor)));
                 Ok(Self {
                     policy,

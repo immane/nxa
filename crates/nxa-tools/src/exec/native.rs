@@ -5,13 +5,26 @@ use std::os::unix::process::CommandExt;
 #[cfg(test)]
 mod tests;
 
-pub struct NativeExecutor(nxa_permissions::UnrestrictedFilePolicy);
+pub struct NativeExecutor {
+    policy: nxa_permissions::UnrestrictedFilePolicy,
+    excluded_env: Option<String>,
+}
 
 impl NativeExecutor {
     pub fn new(root: &Path) -> Result<Self, nxa_core::AgentError> {
-        nxa_permissions::UnrestrictedFilePolicy::new(root)
-            .map(Self)
-            .map_err(|message| error(ErrorCategory::InvalidInput, message))
+        let policy = nxa_permissions::UnrestrictedFilePolicy::new(root)
+            .map_err(|message| error(ErrorCategory::InvalidInput, message))?;
+        Ok(Self {
+            policy,
+            excluded_env: None,
+        })
+    }
+
+    /// Keep a launcher-owned credential out of the inherited environment.
+    #[must_use]
+    pub fn without_env(mut self, name: &str) -> Self {
+        self.excluded_env = Some(name.to_owned());
+        self
     }
 
     fn run(&self, call: &ToolCall, context: &ToolContext) -> Result<(String, bool), Failure> {
@@ -26,7 +39,7 @@ impl NativeExecutor {
             Some(value) => value.as_str().ok_or(Failure::Invalid)?,
             None => ".",
         };
-        let cwd = self.0.resolve(raw).map_err(|_| Failure::Permission)?;
+        let cwd = self.policy.resolve(raw).map_err(|_| Failure::Permission)?;
         if !cwd.is_dir()
             || !nxa_permissions::exec_directory_scope_matches(context.scope().as_str(), &cwd)
         {
@@ -39,6 +52,9 @@ impl NativeExecutor {
             .filter(|s| !s.is_empty() && !s.contains('\0'))
             .ok_or(Failure::Invalid)?;
         let mut command = Command::new(program);
+        if let Some(name) = &self.excluded_env {
+            command.env_remove(name);
+        }
         for arg in argv {
             command.arg(
                 arg.as_str()

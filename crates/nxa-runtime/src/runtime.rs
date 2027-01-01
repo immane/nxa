@@ -169,12 +169,49 @@ pub trait DecisionProvider: Send + Sync {
         access: ToolAccess,
         deadline: StdInstant,
     ) -> DecisionFuture;
+
+    /// Audited providers keep the permit live across required start delivery.
+    /// A single-phase provider can only check before announcing a start.
+    fn request_for_dispatch(
+        &self,
+        session: &SessionId,
+        binding: &ApprovalBinding,
+        access: ToolAccess,
+        deadline: StdInstant,
+    ) -> DecisionFuture<DispatchCheck> {
+        let reply = self.request(session, binding, access, deadline);
+        Box::pin(async move {
+            let check = reply.await?;
+            let check: DispatchCheck =
+                Box::new(move || if check() { Some(Box::new(|| {})) } else { None });
+            Some(check)
+        })
+    }
 }
 
 /// Recheck and consume once at the dispatch boundary, without I/O or reentry.
 pub type DispatchPermit = Box<dyn FnOnce() -> bool + Send>;
-pub type DecisionFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Option<DispatchPermit>> + Send>>;
+/// Check the binding before announcing a start. Only consume the resulting
+/// permit after delivery and the final authority checks. Dropping it denies.
+pub type DispatchCheck = Box<dyn FnOnce() -> Option<DispatchCommit> + Send>;
+pub type DispatchCommit = Box<dyn FnOnce() + Send>;
+pub type DecisionFuture<T = DispatchPermit> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send>>;
+
+/// Adapt a staged decision for callers that check and consume in one step.
+pub fn immediate_decision(reply: DecisionFuture<DispatchCheck>) -> DecisionFuture {
+    Box::pin(async move {
+        let check = reply.await?;
+        let permit: DispatchPermit = Box::new(move || {
+            let Some(consume) = check() else {
+                return false;
+            };
+            consume();
+            true
+        });
+        Some(permit)
+    })
+}
 
 /// Non-owning reference for host tools registered inside the same runtime.
 pub struct WeakRuntime(std::sync::Weak<Shared>);
@@ -5854,7 +5891,7 @@ impl Runtime {
             if !self.authorized() || token.is_cancelled() || StdInstant::now() >= deadline {
                 return Err(Terminal::refused());
             }
-            let mut answer = provider.request(&session, &binding, access, deadline);
+            let mut answer = provider.request_for_dispatch(&session, &binding, access, deadline);
             let allowed = loop {
                 if token.is_cancelled()
                     || !self.authorized()
@@ -5880,8 +5917,8 @@ impl Runtime {
             )
             .await?;
             match allowed {
-                Some(consume) if !token.is_cancelled() && StdInstant::now() < deadline => {
-                    permit = Some((deadline, consume));
+                Some(check) if !token.is_cancelled() && StdInstant::now() < deadline => {
+                    permit = Some((deadline, check));
                 }
                 _ => {
                     let mut state = self.shared.state.lock().await;
@@ -5997,8 +6034,7 @@ impl Runtime {
                 let entered = StdInstant::now();
                 let _ = sender.send((run, call_id, submitted.unwrap(), entered));
             }
-            // Queueing a worker is not authority to execute. Consume the
-            // decision only when this worker owns the dispatch slot.
+            // Queueing a worker is not authority to execute.
             let backend = tool.backend_state();
             let refused = || {
                 (
@@ -6074,12 +6110,23 @@ impl Runtime {
                     || tool.availability() == ToolAvailability::Revoked
                     || !driver.authorized()
                     || context.check_active().is_err()
-                    || permit.is_some_and(|(deadline, consume)| {
-                        StdInstant::now() >= deadline || !consume() || !driver.authorized()
-                    })
                 {
                     return refused();
                 }
+                let permit = if let Some((deadline, check)) = permit {
+                    if StdInstant::now() >= deadline {
+                        return refused();
+                    }
+                    let Some(consume) = check() else {
+                        return refused();
+                    };
+                    if !driver.authorized() {
+                        return refused();
+                    }
+                    Some((deadline, consume))
+                } else {
+                    None
+                };
                 let delivery = emit_control(
                     &driver.shared,
                     active,
@@ -6098,6 +6145,12 @@ impl Runtime {
                     || !driver.authorized()
                 {
                     return refused();
+                }
+                if let Some((deadline, consume)) = permit {
+                    if StdInstant::now() >= deadline {
+                        return refused();
+                    }
+                    consume();
                 }
                 if let Some(current) = active.current.as_mut() {
                     current.dispatched = true;

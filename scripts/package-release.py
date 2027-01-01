@@ -14,7 +14,7 @@ import tarfile
 import tomllib
 
 
-FEATURES = "session-tasks-internal"
+FEATURES = "tui,web,app,session-tasks-internal"
 ESBUILD_VERSION = "0.28.2"
 
 
@@ -135,11 +135,10 @@ def main():
     if args.offline:
         command.append("--offline")
     env = os.environ.copy()
-    if system == "Linux":
-        try:
-            env["NXA_ESBUILD"] = esbuild_executable(root)
-        except RuntimeError as error:
-            parser.exit(2, f"{parser.prog}: error: {error}\n")
+    try:
+        env["NXA_ESBUILD"] = esbuild_executable(root)
+    except RuntimeError as error:
+        parser.exit(2, f"{parser.prog}: error: {error}\n")
     subprocess.run(command, cwd=root, check=True, env=env)
     archive = create_archive(root, target_dir / target / profile, args.output_dir.resolve(),
                              version, target, provenance)

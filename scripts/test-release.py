@@ -494,15 +494,38 @@ class ReleaseTests(unittest.TestCase):
         return next((self.root / "extracted").iterdir())
 
     def test_default_packages_omit_container_and_keep_session_tasks(self):
-        self.assertEqual(package.FEATURES, "session-tasks-internal")
+        self.assertEqual(package.FEATURES, "tui,web,app,session-tasks-internal")
         macos = (SCRIPTS / "package-macos-dmg.sh").read_text()
         self.assertIn("\nFEATURES=session-tasks-internal\n", macos)
         install = (SCRIPTS / "install.sh").read_text()
+        self.assertIn("nxa-server/web", install)
         self.assertIn("nxa-server/session-tasks-internal", install)
         self.assertNotIn("nxa-server/container", install)
         self.assertNotIn("nxa-headless/container", install)
 
-    def test_linux_esbuild_version_is_pinned(self):
+    def test_native_archives_build_full_with_web_minification(self):
+        for system, machine, target in [
+            ("Linux", "x86_64", "x86_64-unknown-linux-gnu"),
+            ("Darwin", "arm64", "aarch64-apple-darwin"),
+        ]:
+            with self.subTest(system=system), \
+                    patch.object(sys, "argv", ["package-release.py", "--offline"]), \
+                    patch.object(platform, "system", return_value=system), \
+                    patch.object(platform, "machine", return_value=machine), \
+                    patch.object(package, "output", return_value=f"host: {target}"), \
+                    patch.object(subprocess, "check_output", return_value=b""), \
+                    patch.object(package, "esbuild_executable", return_value="/opt/esbuild") as minifier, \
+                    patch.object(subprocess, "run") as build, \
+                    patch.object(package, "create_archive") as archive, patch("builtins.print"):
+                package.main()
+                minifier.assert_called_once_with(SCRIPTS.parent)
+                command = build.call_args.args[0]
+                self.assertIn("--no-default-features", command)
+                self.assertEqual(command[command.index("--features") + 1], package.FEATURES)
+                self.assertEqual(build.call_args.kwargs["env"]["NXA_ESBUILD"], "/opt/esbuild")
+                self.assertEqual(archive.call_args.args[-1]["features"], package.FEATURES.split(","))
+
+    def test_native_esbuild_version_is_pinned(self):
         with patch.object(package, "output", return_value="0.28.2"), \
                 patch.dict(os.environ, {"NXA_ESBUILD": "/opt/esbuild"}):
             self.assertEqual(package.esbuild_executable(self.root), "/opt/esbuild")

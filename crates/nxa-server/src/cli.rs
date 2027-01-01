@@ -822,6 +822,10 @@ pub fn run(argv: &[String]) {
         });
     let mut server = Server::new(runtime.handle().clone());
     #[cfg(unix)]
+    {
+        server.auth_token_env = resolved.auth_token_env;
+    }
+    #[cfg(unix)]
     if desktop_launcher {
         server.set_desktop_launcher();
     }

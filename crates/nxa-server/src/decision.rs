@@ -4,7 +4,9 @@
 use nxa_core::{ApprovalBinding, SessionId, ToolAccess};
 use nxa_extensions::contribution::{self, ContextProjection, ContextRef, DecisionContexts};
 use nxa_extensions::decision::*;
-use nxa_runtime::runtime::{DecisionFuture, DecisionProvider, DispatchPermit};
+#[cfg(test)]
+use nxa_runtime::runtime::DispatchPermit;
+use nxa_runtime::runtime::{DecisionFuture, DecisionProvider, DispatchCheck};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -118,7 +120,7 @@ struct Audit {
 }
 
 impl Audit {
-    fn deny(mut self, reason: DenialReason) -> Option<DispatchPermit> {
+    fn deny(mut self, reason: DenialReason) -> Option<DispatchCheck> {
         self.pending = Some(reason);
         None
     }
@@ -196,6 +198,18 @@ impl DecisionProvider for Broker {
         access: ToolAccess,
         deadline: Instant,
     ) -> DecisionFuture {
+        nxa_runtime::runtime::immediate_decision(
+            self.request_for_dispatch(session, call, access, deadline),
+        )
+    }
+
+    fn request_for_dispatch(
+        &self,
+        session: &SessionId,
+        call: &ApprovalBinding,
+        access: ToolAccess,
+        deadline: Instant,
+    ) -> DecisionFuture<DispatchCheck> {
         let host = self.host.clone();
         let expected = DecisionBinding {
             initiator: self.initiator.clone(),
@@ -366,17 +380,17 @@ impl DecisionProvider for Broker {
                 return None;
             }
             audit.pending = Some(DenialReason::Cancelled);
-            let permit: DispatchPermit = Box::new(move || {
-                let Ok(current) = proposal.state.lock() else {
-                    return false;
-                };
+            let check: DispatchCheck = Box::new(move || {
+                let current = proposal.state.lock().ok()?;
                 let result = pending.resolve(start.elapsed().as_millis() as u64, &reply, &current);
                 drop(current);
-                let allow = result.is_allowed();
-                audit.finish(result.into_record());
-                allow
+                if !result.is_allowed() {
+                    audit.finish(result.into_record());
+                    return None;
+                }
+                Some(Box::new(move || audit.finish(result.into_record())))
             });
-            Some(permit)
+            Some(check)
         })
     }
 }

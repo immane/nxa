@@ -957,7 +957,7 @@ def run_external_profile(binary, digest):
                 if not summary:
                     fail("profile controller did not record observation summary")
                 if (
-                    summary[-1].get("tool_finished") != 4
+                    summary[-1].get("tool_finished") != 5
                     or summary[-1].get("approval_required") != 0
                     or summary[-1].get("terminal") != "completed"
                 ):
@@ -2954,6 +2954,42 @@ def run_no_peer(binary, digest):
             provider.server_close()
 
 
+def run_unrestricted_env(binary, digest):
+    fixture = load_fixture("unrestricted-env")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        server = Server(
+            binary,
+            root,
+            fixture,
+            ["--tools", "real", "--permission-mode", "unrestricted", "--tools-root", str(workspace)],
+            digest=digest,
+            env_extra={"TEST_INHERITED": "native-env-marker"},
+        )
+        try:
+            session = server.post(
+                "/sessions", {"project": "default", "provider": "broker", "model": "m"}, expected=201
+            )
+            if session.get("execution") != {"backend": "local", "permission_mode": "unrestricted"}:
+                fail("unrestricted session execution report mismatch")
+            sid = session["session"]
+            run = server.post("/sessions/%s/runs" % sid, {"input": "check environment"}, expected=201)["run"]
+            events = stream_run(server, sid, run, label="unrestricted environment")
+            outcomes = tool_finished_outcomes(events)
+            if (len(outcomes) != 1 or outcomes[0].get("status") != "Succeeded"
+                    or outcomes[0].get("content") != "native-env-marker"):
+                fail("native command inherited the operator variable or lost the benign variable")
+            if any(event["kind"] == "approval-required" for event in events):
+                fail("unrestricted command required approval")
+            if events[-1]["detail"].get("outcome") != "completed":
+                fail("unrestricted provider did not receive the native command result")
+            check_trace_isolation(server.traces["provider-peer"].events(), fixture)
+        finally:
+            server.close()
+
+
 def run_transfer(binary, digest):
     fixture = load_fixture("transfer")
     with tempfile.TemporaryDirectory() as temporary:
@@ -3091,6 +3127,7 @@ def main(argv):
         ("tools", run_tools),
         ("dynamic-tool", run_dynamic_tool),
         ("provider-execution", run_provider_execution),
+        ("unrestricted-env", run_unrestricted_env),
         ("tracked-allow", lambda b, d: run_tracked(b, d, "tracked-allow")),
         ("tracked-deny", lambda b, d: run_tracked(b, d, "tracked-deny")),
         ("tracked-bad-ack", lambda b, d: run_tracked(b, d, "tracked-bad-ack")),

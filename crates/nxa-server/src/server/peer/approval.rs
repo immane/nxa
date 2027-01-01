@@ -19,7 +19,7 @@ use nxa_extensions::decision::{
     ProviderBinding, ToolAction, normalized_arguments_digest, route_policy,
 };
 use nxa_runtime::Runtime;
-use nxa_runtime::runtime::{DecisionFuture, DecisionProvider, DispatchPermit};
+use nxa_runtime::runtime::{DecisionFuture, DecisionProvider, DispatchCheck};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
@@ -148,7 +148,7 @@ struct Audit {
 }
 
 impl Audit {
-    fn deny(mut self, reason: DenialReason) -> Option<DispatchPermit> {
+    fn deny(mut self, reason: DenialReason) -> Option<DispatchCheck> {
         self.pending = Some(reason);
         None
     }
@@ -290,6 +290,18 @@ impl DecisionProvider for Decisions {
         access: ToolAccess,
         deadline: Instant,
     ) -> DecisionFuture {
+        nxa_runtime::runtime::immediate_decision(
+            self.request_for_dispatch(session, call, access, deadline),
+        )
+    }
+
+    fn request_for_dispatch(
+        &self,
+        session: &SessionId,
+        call: &ApprovalBinding,
+        access: ToolAccess,
+        deadline: Instant,
+    ) -> DecisionFuture<DispatchCheck> {
         let peer = self.peer.clone();
         let record = self.record.clone();
         let session = session.clone();
@@ -422,14 +434,16 @@ impl DecisionProvider for Decisions {
                 return None;
             }
             audit.pending = Some(DenialReason::Cancelled);
-            let permit: DispatchPermit = Box::new(move || {
+            let check: DispatchCheck = Box::new(move || {
                 let current = current_state(peer.as_ref(), &session, &call);
                 let outcome = pending.resolve(elapsed_ms(start), &reply, &current);
-                let allowed = outcome.is_allowed();
-                audit.finish(outcome.into_record());
-                allowed
+                if !outcome.is_allowed() {
+                    audit.finish(outcome.into_record());
+                    return None;
+                }
+                Some(Box::new(move || audit.finish(outcome.into_record())))
             });
-            Some(permit)
+            Some(check)
         })
     }
 }
@@ -439,6 +453,7 @@ mod tests {
     use super::*;
     use nxa_core::{ApprovalId, ApprovedScope, CallId, M0_REVISION, NormalizedArgs, RunId, ToolId};
     use nxa_extensions::decision::{OutcomeReason, ProviderBinding};
+    use nxa_runtime::runtime::DispatchPermit;
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -450,6 +465,7 @@ mod tests {
 
     enum Reply {
         Value(Value),
+        AllowRequestedId,
         None,
         Pending,
     }
@@ -525,6 +541,7 @@ mod tests {
             body: Value,
             timeout: Duration,
         ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+            let id = body["id"].clone();
             self.calls
                 .lock()
                 .expect("calls lock")
@@ -538,6 +555,9 @@ mod tests {
             Box::pin(async move {
                 match reply {
                     Reply::Value(value) => Some(value),
+                    Reply::AllowRequestedId => {
+                        Some(serde_json::json!({"id":id,"decision":"allow"}))
+                    }
                     Reply::None => None,
                     Reply::Pending => std::future::pending::<Option<Value>>().await,
                 }
@@ -675,6 +695,90 @@ mod tests {
         assert!(!detail.contains("hunter2"));
         assert!(detail.contains("[path]"));
         assert!(detail.contains("[redacted]"));
+    }
+
+    #[tokio::test]
+    async fn revocation_on_tool_started_denies_without_auditing_an_allow() {
+        use nxa_core::{
+            CommandReply, EffectState, EventPayload, ExecutionStatus, Limits, RequestId,
+            RunOutcome, SubmitCommand, ToolRegistration,
+        };
+        use nxa_fakes::{FakeProvider, FakeTool, candidate, tool_turn};
+        use nxa_runtime::{Policy, RuntimeConfig};
+
+        let (peer, decisions, records) = provider(Reply::AllowRequestedId);
+        let write = Arc::new(FakeTool::mutation());
+        let model = FakeProvider::new(vec![tool_turn(vec![candidate(
+            "write",
+            "ref",
+            "host_write",
+            r#"{"path":"file"}"#,
+        )])]);
+        let (runtime, mut streams) = Runtime::try_new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: true,
+            },
+            Arc::new(model),
+            vec![ToolRegistration::mutation(write.clone())],
+        )
+        .unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        let authority = live.clone();
+        let runtime = runtime
+            .with_decision_provider(decisions)
+            .with_authority(move || authority.load(Ordering::SeqCst))
+            .with_event_observer(move |event| {
+                if matches!(event.payload(), EventPayload::ToolStarted(_)) {
+                    live.store(false, Ordering::SeqCst);
+                }
+            });
+        let command = SubmitCommand::new(
+            RequestId::new("request").unwrap(),
+            SessionId::new("session").unwrap(),
+            "write",
+            "test",
+        )
+        .unwrap();
+        assert_eq!(
+            runtime.submit(command).await.reply(),
+            CommandReply::Accepted
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut started = false;
+            let mut denied = false;
+            loop {
+                let event = streams.control.recv().await.expect("control event");
+                match event.payload() {
+                    EventPayload::ToolStarted(_) => started = true,
+                    EventPayload::ToolFinished(info) => {
+                        assert!(started);
+                        assert_eq!(info.outcome.status(), ExecutionStatus::Denied);
+                        assert_eq!(info.outcome.effect(), EffectState::NotStarted);
+                        denied = true;
+                    }
+                    EventPayload::RunFinished(finished) => {
+                        assert_eq!(finished.outcome(), RunOutcome::Refused);
+                        assert!(denied);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("refused run terminated");
+        assert_eq!(peer.calls().len(), 1);
+        assert_eq!(write.execution_count(), 0);
+        let records = audit_log(&records);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, DecisionSource::Engine);
+        assert_eq!(records[0].outcome, DecisionOutcome::Denied);
+        assert_eq!(
+            records[0].reason.code(),
+            OutcomeReason::Denied(DenialReason::Cancelled)
+        );
     }
 
     #[test]

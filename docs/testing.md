@@ -148,14 +148,11 @@ matching measurement output directory. Disabled TUI/Web entry points must fail
 explicitly. Full uses the Swift AppKit/WebKit launcher; core-minimal uses a
 small C trampoline with no AppKit/WebKit linkage.
 
-The Linux archive uses the size-focused `release-linux-package` profile but
-keeps the same `.tar.gz` layout and `session-tasks-internal` feature; Container
-is omitted from default packages. The 26J final review recorded a Low open
-question about whether these packaging paths (`--no-default-features` plus
-`session-tasks-internal`, omitting `tui`/`web`/`app`) intentionally differ from
-the embedded-Web/PTY coverage described here; confirm in 26L.
-[26j-default-candidate.md](tasks/evidence/26j-default-candidate.md#non-blocking-findings-carried-forward)
-tracks the finding. The Linux archive and i686 WebVM package
+The native Linux and macOS `.tar.gz` archives explicitly enable Full
+(`tui,web,app,session-tasks-internal`) without Container. Linux uses the
+size-focused `release-linux-package` profile. `scripts/install.sh` builds
+separate binaries with Server Web and session tasks enabled.
+The native archives and i686 WebVM package
 build with esbuild 0.28.2 minifying the embedded Web assets by default; the
 WebVM rootfs keeps the kernel-compatible gzip format (compressed
 with zopfli) and does not require a kernel rebuild. The Linux workflow installs

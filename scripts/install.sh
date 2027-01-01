@@ -20,7 +20,7 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 is required by nxa-config"
 printf 'Building nxa (release, session task support enabled)...\n'
 (cd "$repo_dir" && cargo build --release --locked --no-default-features --target-dir "$repo_dir/target" \
     -p nxa-tui -p nxa-server -p nxa-headless \
-    --features nxa-server/session-tasks-internal,nxa-headless/session-tasks-internal,nxa-tui/session-tasks-internal --bins)
+    --features nxa-server/web,nxa-server/session-tasks-internal,nxa-headless/session-tasks-internal,nxa-tui/session-tasks-internal --bins)
 mkdir -p "$destination"
 destination=$(CDPATH= cd -P -- "$destination" && pwd -P)
 libexec="${destination%/*}/libexec"

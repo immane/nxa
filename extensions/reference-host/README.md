@@ -45,7 +45,8 @@ host.
     suggestion/completion and required denial.
   - `profile-external.json`, `profile-delegate.json` — external profile
     model/tool narrowing, Skill and review instructions, read-only
-    write/exec/delegation denial and (reusing the same configured fixture)
+    write/exec/delegation denial, rejection of a model call to an unregistered
+    tool named by the profile and (reusing the same configured fixture)
     Unrestricted scoped-session refusal.
   - `supervisor.json` — multi-run observation alongside an operator client,
     controlled cancellation, receipt/snapshot reconciliation.
@@ -53,6 +54,9 @@ host.
     pending second call.
   - `provider-fail.json`, `provider-cancel.json`, `remote-cancel.json` —
     external provider failure/cancellation and pending remote backend cleanup.
+  - `unrestricted-env.json` — a provider peer requests native `host_exec`;
+    the child checks the operator variable is absent without printing its
+    value and returns an inherited benign marker to the provider.
   - `transfer.json` — local Development `host_exec` foreground transfer fixture.
 - `launcher.py` — explicit optional bundle discovery. A bundle is a canonical
   absolute directory owned by the current user and not group/world writable,
