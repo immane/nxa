@@ -57,6 +57,10 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
+        "  --peer-runtime JSON must be first; dedicated trusted peer bindings require an authenticated local server."
+    );
+    #[cfg(unix)]
+    eprintln!(
         "  --session-store opts into private revision-6 session history in a dedicated directory."
     );
     eprintln!("  --benchmark-pilot enables isolated benchmark execution requirements.");
@@ -474,6 +478,19 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
 ///
 /// `argv` includes the command name at index zero.
 pub fn run(argv: &[String]) {
+    #[cfg(unix)]
+    let peer_spec = if argv.get(1).is_some_and(|arg| arg == "--peer-runtime") {
+        Some(argv.get(2).unwrap_or_else(|| usage()))
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let argv = if peer_spec.is_some() {
+        // parse_args skips argv[0]; keep the peer specification out of config.
+        &argv[2..]
+    } else {
+        argv
+    };
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -697,6 +714,13 @@ pub fn run(argv: &[String]) {
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     let token = env_token();
+    #[cfg(unix)]
+    if peer_spec.is_some()
+        && (token.is_none() || !resolved.tools_real || request.tools_root.is_none())
+    {
+        eprintln!("nxa-server: peer mode requires --auth-token-env, --tools real and --tools-root");
+        std::process::exit(2);
+    }
     let ResolvedLaunch {
         config,
         config_path: path,
@@ -1129,7 +1153,21 @@ pub fn run(argv: &[String]) {
             std::process::exit(1);
         }
     }
+    #[cfg(unix)]
+    let peers = peer_spec.map(|spec| {
+        crate::server::peer::install(&mut server, spec).unwrap_or_else(|message| {
+            eprintln!("nxa-server: peer startup refused ({message})");
+            std::process::exit(1);
+        })
+    });
     let server = Arc::new(server);
+    #[cfg(unix)]
+    if let Some(peers) = peers {
+        peers.start(&server).unwrap_or_else(|message| {
+            eprintln!("nxa-server: peer startup failed ({message})");
+            std::process::exit(1);
+        });
+    }
     #[cfg(all(
         feature = "session-tasks-internal",
         any(target_os = "macos", target_os = "linux")

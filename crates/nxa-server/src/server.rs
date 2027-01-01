@@ -113,6 +113,8 @@ mod checkpoint_tests;
 mod exploration;
 mod extension;
 mod lifecycle;
+#[cfg(unix)]
+pub(crate) mod peer;
 pub use lifecycle::{SessionHook, SessionLifecycle, SessionNotice};
 #[cfg(unix)]
 mod plugins;
@@ -763,6 +765,12 @@ pub struct Server {
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
     extension_control: Option<Arc<dyn extension::Adapter>>,
+    #[cfg(unix)]
+    peer_target: Option<(String, String)>,
+    #[cfg(unix)]
+    peer_decisions: Option<Arc<RuntimeComposer>>,
+    #[cfg(unix)]
+    peer_workspace: Option<peer::Workspace>,
     lifecycle: Option<Arc<SessionLifecycle>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
     runtime_composer: Option<Arc<RuntimeComposer>>,
@@ -1020,6 +1028,12 @@ impl Server {
             projects_path: None,
             auth_token: None,
             extension_control: None,
+            #[cfg(unix)]
+            peer_target: None,
+            #[cfg(unix)]
+            peer_decisions: None,
+            #[cfg(unix)]
+            peer_workspace: None,
             lifecycle: None,
             profile_resolver: None,
             runtime_composer: None,
@@ -1404,7 +1418,8 @@ impl Server {
     }
 
     /// Enables the experimental scoped extension adapter on this server.
-    /// Disabled by default; the binary has no flag that installs this state.
+    /// Disabled by default. The dedicated peer launcher uses the adapter
+    /// internally, without exposing the grant bridge on loopback.
     pub fn set_extension_control(
         &mut self,
         control: Arc<nxa_extensions::control::ExtensionControl>,
@@ -1776,6 +1791,14 @@ impl Server {
         // provider/container construction so existing sessions remain
         // cancellable while Docker is slow.
         #[cfg(unix)]
+        if let Some((expected_provider, expected_model)) = &self.peer_target
+            && (project != Some(DEFAULT_PROJECT_ID)
+                || provider != Some(expected_provider.as_str())
+                || model != Some(expected_model.as_str()))
+        {
+            return Err(SessionError::new(403, "outside dedicated peer binding"));
+        }
+        #[cfg(unix)]
         if extension_owner.is_some() && matches!(self.tools_mode, ToolsMode::Unrestricted { .. }) {
             return Err(SessionError::new(
                 403,
@@ -1918,6 +1941,7 @@ impl Server {
         ) {
             (Some((adapter, binding)), Some(_), Some(root))
                 if delegation
+                    && !(self.peer_target.is_some() && self.host_backend.is_some())
                     && bound_provider.as_deref() != Some(nxa_config::presets::FREE.id)
                     && adapter.capabilities().text
                     && adapter.capabilities().tool_calls
@@ -2002,6 +2026,14 @@ impl Server {
         };
         let runtime = if let Some(composer) = &self.runtime_composer {
             composer(&session, runtime)
+        } else {
+            runtime
+        };
+        #[cfg(unix)]
+        let runtime = if let Some(compose) = &self.peer_decisions
+            && extension_owner.is_none()
+        {
+            compose(&session, runtime)
         } else {
             runtime
         };
@@ -2235,7 +2267,10 @@ impl Server {
             assembly.tools = nxa_fakes::session_tools();
         }
         #[cfg(unix)]
-        if let Some(workspace) = assembly.workspace.as_deref() {
+        if self.peer_target.is_some() && self.host_backend.is_some() {
+            // External-only sessions must not retain local or Plugin v2 ports.
+            assembly.tools.clear();
+        } else if let Some(workspace) = assembly.workspace.as_deref() {
             self.register_plugins(workspace, &mut assembly.tools)?;
         }
         for (port, access) in &self.host_tools {
@@ -2557,6 +2592,15 @@ impl Server {
                 if request.route_path().starts_with("/extensions/v1/")
                     && let Some(adapter) = self.extension_control.as_ref()
                 {
+                    #[cfg(unix)]
+                    if self.peer_target.is_some() {
+                        return write_logged_response(
+                            &mut stream,
+                            Some(&request),
+                            &error_response(404, "unknown route"),
+                            started,
+                        );
+                    }
                     let response = if auth::authorize(&request, port, None, false).is_ok() {
                         adapter.route(self, &request, &mut stream)
                     } else {
@@ -2622,6 +2666,16 @@ impl Server {
     /// Routes a parsed request. Returns `None` when the SSE loop took over
     /// the stream (headers already written); anything else is framed here.
     fn route(self: &Arc<Self>, request: &Request, stream: &mut TcpStream) -> Option<Response> {
+        #[cfg(unix)]
+        if self.peer_target.is_some()
+            && request.method == "POST"
+            && matches!(
+                request.path.as_str(),
+                "/peer/operator/restore" | "/peer/operator/transfer"
+            )
+        {
+            return Some(peer::operator(self, request));
+        }
         if request.method == "GET" {
             if let Some(response) = crate::web::response(request.route_path()) {
                 return Some(response);

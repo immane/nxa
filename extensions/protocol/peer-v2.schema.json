@@ -7,6 +7,74 @@
     {"$ref": "#/$defs/Refused"}
   ],
   "$defs": {
+    "RuntimeFrame": {
+      "type": "object",
+      "required": ["v", "kind", "id"],
+      "properties": {"v": {"const": 2}, "id": {"$ref": "#/$defs/Epoch"}},
+      "oneOf": [
+        {
+          "required": ["connection", "op", "body"],
+          "properties": {
+            "kind": {"const": "request"},
+            "connection": {"$ref": "#/$defs/Id"},
+            "op": {"enum": [
+              "session.create.v1", "session.list.v1", "session.inspect.v1", "session.history.v1",
+              "session.close.v1", "session.restore.v1", "receipt.read.v1", "run.submit.v1",
+              "run.snapshot.v1", "run.observe.v1", "run.cancel.v1", "run.steer.v1", "queue.add.v1",
+              "history.rewind.v1"
+            ]},
+            "body": {"type": "object"}
+          }
+        },
+        {
+          "required": ["status", "body"],
+          "properties": {
+            "kind": {"const": "reply"},
+            "status": {"type": "integer", "minimum": 100, "maximum": 599},
+            "body": {"type": "object"}
+          }
+        },
+        {
+          "required": ["op", "challenge", "body"],
+          "properties": {
+            "kind": {"const": "callback"},
+            "op": {"enum": [
+              "context.contribute.v1", "context.read.v1", "review.result.v1", "profile.constraints.v1",
+              "skill.contribute.v1", "approval.decision.v1", "tool.invoke.v1", "backend.execute.v1", "provider.stream.v1",
+              "checkpoint.capture.v1", "checkpoint.restore.v1"
+            ]},
+            "challenge": {"$ref": "#/$defs/Challenge"},
+            "body": {"type": "object"}
+          }
+        },
+        {
+          "required": ["challenge", "body"],
+          "properties": {
+            "kind": {"const": "result"}, "challenge": {"$ref": "#/$defs/Challenge"}, "body": {"type": "object"}
+          }
+        },
+        {"properties": {"kind": {"const": "cancel"}}}
+      ],
+      "unevaluatedProperties": false
+    },
+    "HistoryFrame": {
+      "type": "object",
+      "required": ["v", "kind", "id"],
+      "properties": {
+        "v": {"const": 2},
+        "id": {"$ref": "#/$defs/Epoch"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "request"}, "op": {"const": "history.revision.v1"}}, "required": ["op"]},
+        {"properties": {"kind": {"const": "callback"}, "op": {"const": "history.revision.v1"}, "challenge": {"$ref": "#/$defs/Challenge"}}, "required": ["op", "challenge"]},
+        {"properties": {"kind": {"const": "result"}, "challenge": {"$ref": "#/$defs/Challenge"}, "action": {"enum": ["continue", "deny"]}}, "required": ["challenge", "action"]},
+        {"properties": {"kind": {"const": "cancel"}}},
+        {"properties": {"kind": {"const": "reply"}, "status": {"enum": ["denied", "cancelled"]}}, "required": ["status"]},
+        {"properties": {"kind": {"const": "reply"}, "status": {"const": "completed"}, "revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}}, "required": ["status", "revision"]}
+      ],
+      "unevaluatedProperties": false
+    },
+    "Challenge": {"type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32},
     "CheckFrame": {
       "type": "object",
       "required": ["v", "kind", "id"],

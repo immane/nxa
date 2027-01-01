@@ -44,6 +44,7 @@ pub enum Operation {
     SessionList,
     SessionInspect,
     SessionHistory,
+    HistoryRewind,
     SessionClose,
     RunSubmit,
     RunCancel,
@@ -63,6 +64,7 @@ impl Operation {
             "session.list" => Some(Self::SessionList),
             "session.inspect" => Some(Self::SessionInspect),
             "session.history" => Some(Self::SessionHistory),
+            "history.rewind" => Some(Self::HistoryRewind),
             "session.close" => Some(Self::SessionClose),
             "run.submit" => Some(Self::RunSubmit),
             "run.cancel" => Some(Self::RunCancel),
@@ -83,6 +85,7 @@ impl Operation {
             Self::SessionList => "session.list",
             Self::SessionInspect => "session.inspect",
             Self::SessionHistory => "session.history",
+            Self::HistoryRewind => "history.rewind",
             Self::SessionClose => "session.close",
             Self::RunSubmit => "run.submit",
             Self::RunCancel => "run.cancel",
@@ -1205,6 +1208,7 @@ impl ExtensionControl {
             || !matches!(
                 operation,
                 Operation::SessionCreate
+                    | Operation::HistoryRewind
                     | Operation::SessionClose
                     | Operation::RunSubmit
                     | Operation::RunCancel
@@ -1291,7 +1295,13 @@ impl ExtensionControl {
                     + operation_id.len()
                     + digest.len()
                     + RECEIPT_CORRELATION_RESERVE
-                    + RECEIPT_RESPONSE_RESERVE;
+                    + if operation == Operation::HistoryRewind {
+                        // The single synchronous peer owner may return a bounded
+                        // editable prompt. Admit its reply before forking.
+                        32 * 1024
+                    } else {
+                        RECEIPT_RESPONSE_RESERVE
+                    };
                 if record.receipts.len() >= MAX_RECEIPTS
                     || record.receipt_bytes() + estimate > MAX_RECEIPT_BYTES
                     || other_scope_bytes + record.receipt_bytes() + estimate > MAX_LEDGER_BYTES
@@ -1752,6 +1762,17 @@ impl ConnectionGrant {
 
     pub fn revoke(&self) -> bool {
         self.control.revoke(&self.token)
+    }
+
+    /// The independent disconnect watcher may withdraw this connection
+    /// while its synchronous owner is inside a blocking dispatch. It cannot
+    /// acquire the transport credential or initiate operations.
+    pub fn revoker(&self) -> impl Fn() + Send + Sync + 'static {
+        let control = self.control.clone();
+        let token = self.token.clone();
+        move || {
+            control.revoke(&token);
+        }
     }
 }
 
@@ -2886,6 +2907,7 @@ pub fn normalized_request(
         Operation::QueueAdd => (1, &["input", "profile", "submission_id"]),
         Operation::RunSteer => (2, &["input", "profile", "submission_id"]),
         Operation::SessionRestore => (1, &["provider", "model"]),
+        Operation::HistoryRewind => (1, &["target", "revision", "head"]),
         Operation::SessionClose => (1, &[]),
         Operation::SessionList | Operation::SessionInspect | Operation::SessionHistory => {
             return Err(ControlError::Invalid);

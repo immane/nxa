@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Experimental scoped-control adapter over real HTTP, runtime and loopback
-//! provider. The binary does not install this registry; tests are its only
-//! caller until the security review gate is recorded.
+//! provider. The dedicated peer server uses the same adapter privately;
+//! its loopback listener does not expose these routes.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};

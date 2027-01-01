@@ -181,7 +181,7 @@ impl IndependentProjection {
         }
     }
 
-    fn next(&self) -> PollOutcome {
+    pub(super) fn next(&self) -> PollOutcome {
         let mut state = self.state.lock().expect("projection lockable");
         let poll = |state: &mut Option<(ProjectionHub, u64)>| {
             state
@@ -688,7 +688,7 @@ impl Server {
     }
 
     /// Experimental scoped extension routes. Only reachable when a trusted
-    /// host installed an `ExtensionControl`; the binary never does so.
+    /// host installed an `ExtensionControl`.
     pub(super) fn extension_route(
         self: &Arc<Self>,
         request: &Request,

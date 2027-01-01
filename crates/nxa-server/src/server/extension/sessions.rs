@@ -111,6 +111,27 @@ impl Server {
                 "exchange_start":record.item().starts_exchange()
             }));
         }
+        let page = serde_json::json!({"items":items});
+        #[cfg(unix)]
+        let page = if self.peer_target.is_some()
+            && control
+                .authorize_session(grant, installation, Operation::HistoryRewind, session)
+                .is_ok()
+        {
+            // These are optimistic preconditions, checked together by fork_before.
+            let Ok(Some((_, revision, _))) = store.saved_identity(&entry.session) else {
+                return extension_error(ControlError::Storage);
+            };
+            let Ok(head) = store.last_source_sequence(&entry.session) else {
+                return extension_error(ControlError::Storage);
+            };
+            let mut page = page;
+            page["revision"] = revision.into();
+            page["head"] = head.into();
+            page
+        } else {
+            page
+        };
         if !self
             .session(session)
             .is_some_and(|live| Arc::ptr_eq(&live, &entry) && Self::extension_owned(&live, grant))
@@ -120,7 +141,7 @@ impl Server {
         if scoped.recheck().is_err() {
             return extension_error(ControlError::Forbidden);
         }
-        json_response(200, body_json(serde_json::json!({"items":items})))
+        json_response(200, body_json(page))
     }
 
     pub(super) fn extension_close(
