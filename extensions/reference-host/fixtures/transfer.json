@@ -23,7 +23,7 @@
                 {
                   "type": "tool_call_ready", "item_key": "item", "provider_ref": "ref",
                   "tool_name": "host_exec",
-                  "arguments_json": "{\"argv\":[\"/bin/sh\",\"-c\",\"echo $$ >> launches; exec /bin/sleep 10\"]}"
+                  "arguments_json": "{\"argv\":[\"/bin/sh\",\"-c\",\"echo $$ >> launches; exec 9>owned; exec /bin/sleep 10\"]}"
                 },
                 {
                   "type": "turn_finished", "reason": "tool_calls",

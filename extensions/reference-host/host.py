@@ -279,7 +279,11 @@ class Server:
             }
         else:
             self.spec = None
-        env = {"HOME": str(root), "TEST_OPERATOR": self.token}
+        env = {
+            "HOME": str(root),
+            "TEST_OPERATOR": self.token,
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        }
         if env_extra:
             env.update(env_extra)
         self.env = env
@@ -3036,6 +3040,13 @@ def run_transfer(binary, digest):
                     time.sleep(0.01)
                 if not (workspace / "launches").exists():
                     fail("foreground command did not launch")
+                if sys.platform.startswith("linux"):
+                    owned = workspace / "owned"
+                    deadline = time.monotonic() + 4.0
+                    while not owned.is_file() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    if not owned.is_file():
+                        fail("foreground command did not retain its fd marker")
                 transfer = {"session": sid, "run": run, "call": call}
                 path = "/peer/operator/transfer"
                 server.post(path, transfer, expected=401, auth=False)
@@ -3056,25 +3067,40 @@ def run_transfer(binary, digest):
             launches = (workspace / "launches").read_text(encoding="utf-8").splitlines()
             if len(launches) != 1:
                 fail("foreground command was launched more than once")
-            try:
-                pid = int(launches[0].strip())
-            except ValueError:
-                fail("foreground command pid was invalid")
-            if pid <= 1:
-                fail("foreground command pid was not a safe positive process id")
-            deadline = time.monotonic() + 5.0
-            alive = True
-            while time.monotonic() < deadline:
+            if sys.platform.startswith("linux"):
+                owned = workspace / "owned"
+                deadline = time.monotonic() + 5.0
+                owners = []
+                while time.monotonic() < deadline:
+                    owners = [
+                        fd for fd in Path("/proc").glob("[0-9]*/fd/9")
+                        if fd.is_symlink() and os.path.realpath(fd) == str(owned)
+                    ]
+                    if not owners:
+                        break
+                    time.sleep(0.01)
+                if owners:
+                    fail("transferred foreground task was not reaped")
+            else:
                 try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    alive = False
-                    break
-                except PermissionError:
-                    alive = True
-                time.sleep(0.01)
-            if alive:
-                fail("transferred foreground task was not reaped")
+                    pid = int(launches[0].strip())
+                except ValueError:
+                    fail("foreground command pid was invalid")
+                if pid <= 1:
+                    fail("foreground command pid was not a safe positive process id")
+                deadline = time.monotonic() + 5.0
+                alive = True
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    except PermissionError:
+                        alive = True
+                    time.sleep(0.01)
+                if alive:
+                    fail("transferred foreground task was not reaped")
             provider_events = server.traces["provider-peer"].events()
             check_trace_isolation(provider_events, fixture)
             if [
