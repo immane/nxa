@@ -1,7 +1,8 @@
 //! Delegated pre-dispatch decision callback for a dedicated peer binding.
 //!
-//! Installed by [`compose`] only when the operator-selected peer explicitly
-//! grants `approval.decision.v1`. The adapter implements the Candidate 3
+//! Installed by [`compose`] when the operator-selected peer is configured with
+//! `approval.decision.v1`. A revoked binding keeps the fail-closed adapter
+//! installed and never falls back to a human prompt. The adapter implements the Candidate 3
 //! external decision route from `docs/contracts/08-peer-negotiation.md`: it
 //! binds one pending call, asks the designated peer through the private
 //! transport, and consumes an allow at most once at dispatch. Loss, timeout,
@@ -93,10 +94,12 @@ impl Endpoint for super::Peer {
 }
 
 /// Installs the delegated decision provider on one dedicated session runtime.
-/// Without an explicit `approval.decision.v1` grant the runtime is unchanged;
-/// the dedicated launcher only calls this for an approval-role binding.
+/// Without a launch-configured `approval.decision.v1` grant the runtime is
+/// unchanged; the dedicated launcher only calls this for an approval-role
+/// binding. Revocation keeps the provider installed so resolution still
+/// denies closed rather than falling back to ordinary manual approval.
 pub(super) fn compose(runtime: Runtime, peer: Arc<super::Peer>) -> Runtime {
-    if !peer.has(CAPABILITY_DECISION) {
+    if !peer.configured(CAPABILITY_DECISION) {
         return runtime;
     }
     let record: Recorder = Arc::new(log_record);
@@ -889,6 +892,41 @@ mod tests {
             assert_eq!(records[0].source, DecisionSource::Engine);
             assert_eq!(records[0].reason.code(), OutcomeReason::Denied(expected));
         }
+    }
+
+    #[test]
+    fn revocation_after_permit_consumption_denies_later_calls() {
+        let (peer, decisions, records) = provider(Reply::Value(allow_value()));
+        let session = SessionId::new("session-1").expect("session");
+        let call = approval_call();
+        let permit = executor()
+            .block_on(decisions.request(
+                &session,
+                &call,
+                ToolAccess::Process,
+                Instant::now() + Duration::from_secs(30),
+            ))
+            .expect("allow before revocation");
+        assert!(permit());
+        peer.granted.store(false, Ordering::SeqCst);
+        assert!(
+            executor()
+                .block_on(decisions.request(
+                    &session,
+                    &call,
+                    ToolAccess::Process,
+                    Instant::now() + Duration::from_secs(30),
+                ))
+                .is_none()
+        );
+        let records = audit_log(&records);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].outcome, DecisionOutcome::Allowed);
+        assert_eq!(records[1].outcome, DecisionOutcome::Denied);
+        assert_eq!(
+            records[1].reason.code(),
+            OutcomeReason::Denied(DenialReason::NotDelegated)
+        );
     }
 
     #[test]

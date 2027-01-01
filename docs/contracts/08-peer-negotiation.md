@@ -371,9 +371,25 @@ provider identities must never be combined to fit an offer limit.
   identifies the external backend, not a local permission mode.
 * [Tracked writes, history and supervisor operations](../tasks/evidence/26j-tasks.md)
   specify the exclusive tracked backend, `checkpoint.capture.v1` and
-  `checkpoint.restore.v1` callbacks, and the two authenticated operator-only
-  POST actions. A callback response or controller request cannot authorize
-  restore or transfer.
+  `checkpoint.restore.v1` callbacks, and the authenticated operator-only POST
+  actions. A callback response or controller request cannot authorize restore
+  or transfer.
+* `POST /peer/operator/revoke` with the closed body
+  `{principal,installation}` revokes exactly one matching live binding on the
+  dedicated authenticated loopback server. It returns `200 {"revoked":true}`
+  once, `409` for a repeated revocation or a disconnected/expired binding,
+  `403` for an unknown or mismatched binding and `401` without operator
+  authentication. Revocation serializes with disconnect and, before returning
+  success, withholds all of that binding's capabilities, clears its pending
+  callbacks and shuts down its socket; child termination and reaping complete
+  asynchronously on the reader thread and cannot restore authority.
+  a pending decision fails closed with `provider-revoked`. No other binding or
+  server authority is changed, and a later request cannot reuse the revoked
+  binding. Mandatory approval and review adapters remain installed from the
+  immutable launch configuration after revocation, so later runs in existing
+  or new sessions deny or refuse without a human fallback. A permit already
+  consumed before revocation is linearized as dispatched; revocation never
+  retroactively permits another call.
 
 ## Candidate policy values
 

@@ -44,6 +44,7 @@ COMPOSE_CAPABILITIES = {
     "skill.contribute.v1",
 }
 APPROVAL = "approval.decision.v1"
+APPROVAL_MODES = {"reply", "timeout", "malformed", "disconnect"}
 PROVIDER = "provider.stream.v1"
 TOOL = "tool.invoke.v1"
 BACKEND = "backend.execute.v1"
@@ -73,6 +74,10 @@ DEFAULT_USAGE = {
 
 class PeerError(Exception):
     """Static, non-secret failure from the reference peer."""
+
+
+NO_REPLY = object()
+DISCONNECT = object()
 
 
 def fail(message):
@@ -261,6 +266,9 @@ def validate_context_items(value, label):
 
 
 def validate_controller_behavior(behavior, capabilities, expected):
+    if behavior.get("scenario") == "negotiate":
+        object_keys(behavior, ["scenario"], ["scenario"], "controller behavior")
+        return behavior
     object_keys(
         behavior,
         ["provider", "model", "input"],
@@ -460,9 +468,11 @@ def validate_provider_behavior(behavior):
             "expect_enabled_tools_exact",
             "expect_enabled_tools_contains",
             "expect_profile",
+            "cycle_turns",
         ],
         "provider behavior",
     )
+    cycle_turns = bool_value(behavior.get("cycle_turns", False), "cycle_turns")
     if "expect_enabled_tools_exact" in behavior and "expect_enabled_tools_contains" in behavior:
         fail("provider cannot both require exact and contained tools")
     for name in ("expect_enabled_tools_exact", "expect_enabled_tools_contains"):
@@ -527,6 +537,7 @@ def validate_provider_behavior(behavior):
         "expect_enabled_tools_exact": behavior.get("expect_enabled_tools_exact"),
         "expect_enabled_tools_contains": behavior.get("expect_enabled_tools_contains"),
         "expect_profile": behavior.get("expect_profile"),
+        "cycle_turns": cycle_turns,
     }
 
 
@@ -541,10 +552,13 @@ def validate_approval_behavior(behavior):
         fail("approval decisions are invalid")
     normalized = []
     for decision in decisions:
-        object_keys(decision, ["decision"], ["decision", "reason"], "approval decision")
+        object_keys(decision, ["decision"], ["decision", "reason", "mode"], "approval decision")
         if decision["decision"] not in ("allow", "deny"):
             fail("approval decision is invalid")
-        row = {"decision": decision["decision"]}
+        mode = decision.get("mode", "reply")
+        if mode not in APPROVAL_MODES:
+            fail("approval decision mode is invalid")
+        row = {"decision": decision["decision"], "mode": mode}
         if "reason" in decision:
             row["reason"] = text_value(decision["reason"], "approval reason", 512, True)
         normalized.append(row)
@@ -840,6 +854,7 @@ def handshake(config, trace):
         role=config["role"],
         epoch=ready["epoch"],
         granted=sorted(ready["granted"]),
+        supported=sorted(ready["supported"]),
     )
     return ready
 
@@ -913,6 +928,8 @@ class Controller:
                 fail("projected response disclosed forbidden " + label)
 
     def run(self):
+        if self.behavior.get("scenario") == "negotiate":
+            return
         b = self.behavior
         provider = b["provider"]
         model = b["model"]
@@ -1372,7 +1389,12 @@ class Provider:
                 fail("provider required tool missing")
             self.opens += 1
             turns = self.behavior["turns"]
-            turn = turns[min(self.opens - 1, len(turns) - 1)]
+            index = (
+                (self.opens - 1) % len(turns)
+                if self.behavior["cycle_turns"]
+                else min(self.opens - 1, len(turns) - 1)
+            )
+            turn = turns[index]
             stream = "stream-%d" % self.opens
             chunks = []
             for chunk in turn["chunks"]:
@@ -1446,11 +1468,40 @@ class Approval:
         decisions = self.behavior["decisions"]
         choice = decisions[min(self.index, len(decisions) - 1)]
         self.index += 1
+        mode = choice["mode"]
+        if mode == "timeout":
+            self.trace.emit(
+                event="callback",
+                id=frame["id"],
+                op=frame["op"],
+                action="timeout",
+                mode="timeout",
+            )
+            return NO_REPLY
+        if mode == "disconnect":
+            self.trace.emit(
+                event="callback",
+                id=frame["id"],
+                op=frame["op"],
+                action="disconnect",
+                mode="disconnect",
+            )
+            return DISCONNECT
+        if mode == "malformed":
+            self.trace.emit(
+                event="callback",
+                id=frame["id"],
+                op=frame["op"],
+                action="malformed",
+                mode="malformed",
+            )
+            return {"id": decision_id, "decision": "allow", "extra": True}
         response = {"id": decision_id, "decision": choice["decision"]}
         if "reason" in choice:
             response["reason"] = choice["reason"]
         self.trace.emit(
             event="callback",
+            id=frame["id"],
             op=frame["op"],
             action="decide",
             decision=choice["decision"],
@@ -1761,6 +1812,13 @@ def validate_callback(frame, config):
                 fail("callback body disclosed forbidden content")
 
 
+def validate_cancel(frame):
+    object_keys(frame, ["v", "kind", "id"], ["v", "kind", "id"], "cancel frame")
+    if frame["kind"] != "cancel":
+        fail("expected cancel frame")
+    int_value(frame["id"], 1, MAX_ID, "cancel id")
+
+
 def run_callbacks(config, ready, trace):
     role = config["role"]
     if role == "composition":
@@ -1776,8 +1834,17 @@ def run_callbacks(config, ready, trace):
         frame = read_frame()
         if frame is None:
             return
+        if frame.get("kind") == "cancel":
+            validate_cancel(frame)
+            trace.emit(event="cancel", id=frame["id"])
+            continue
         validate_callback(frame, config)
         body = handler.handle(frame)
+        if body is NO_REPLY:
+            continue
+        if body is DISCONNECT:
+            trace.emit(event="disconnect", id=frame["id"])
+            return
         if not isinstance(body, dict):
             fail("callback handler returned an invalid body")
         result = {

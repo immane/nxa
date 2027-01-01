@@ -16,21 +16,36 @@ host.
   binding, deterministic behavior and an optional trace file.
 - `fixtures/` — closed JSON fixtures installed into disposable peer
   directories by the host driver:
+  - `limits.json` — largest real controller offer: all 15 controller
+    capability IDs required (including non-callable `run.lifecycle.v1`) plus 32
+    unknown optional capabilities; the negotiated grant and supported set must
+    contain only the required IDs.
   - `runtime.json` — scoped controller plus composition role: list/create,
     invalid and replay paths, inspect, submit, observe, snapshot, indexed
     history/rewind and all five composition callbacks.
   - `tools.json` — dynamic `tool.invoke.v1` tool with a pending poll and
     delegated approval.
+  - `approval-allow-deny.json` — one run with two pending writes: the first is
+    allowed and applied, the second is denied before backend planning.
   - `tracked-allow.json`, `tracked-deny.json`, `tracked-bad-ack.json` — external
     provider streaming, approval decision, tracked write
     (`backend.execute.v1` + `checkpoint.capture.v1`), capture acknowledgement
     and compare-and-swap restore fixtures.
+  - `approval-timeout.json`, `approval-malformed.json`,
+    `approval-disconnect.json`, `approval-revoked.json` — fail-closed approval
+    faults and authenticated operator revocation, including existing-session
+    and new-session denials after revocation; execution and backend planning
+    never start.
+  - `composition-revoked.json` — mandatory `review.result.v1` remains installed
+    after composition-binding revocation; later runs in existing and new
+    sessions refuse instead of completing.
   - `transfer.json` — local Development `host_exec` foreground transfer fixture.
 - `host.py` — minimal trusted-side driver. It verifies an optional candidate
   SHA-256, installs copy-only role executables in `0700` directories outside the
   disposable project, writes the role configuration, starts the dedicated
-  server, drives authenticated operator HTTP routes and checks traces. It never
-  gives the reference peer an operator token.
+  server, drives authenticated operator HTTP routes (including binding
+  revocation), parses SSE/traces strictly and checks server audit reasons. It
+  never gives the reference peer an operator token.
 - `tests/test_reference_host.py` — standard-library unit tests that run the
   installed role executable directly with a fake engine.
 
@@ -57,7 +72,9 @@ The callback roles implement the shapes documented in the
 - **Provider** — deterministic stream IDs, incremental pull chunks, optional
   pending polls, close acknowledgement and expected enabled-tool/profile checks.
 - **Approval** — deterministic allow/deny sequences with optional expected tool
-  and forbidden-body checks.
+  and forbidden-body checks. A decision row may also select the `timeout`
+  (withhold the reply and ignore cancellation), `malformed` (closed-shape
+  violation) or `disconnect` (close without a result) fault mode.
 - **Tools/backend** — `tool.invoke.v1` and `backend.execute.v1` pull handles,
   plus an in-memory tracked-file compare-and-swap model for `plan`, `capture`,
   `apply`, conflict injection, bad-capture acknowledgement and single-use
@@ -75,11 +92,13 @@ From the repository root, after building the multicall binary:
 ```sh
 python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v
 python3 -B extensions/reference-host/host.py target/debug/nxa
-python3 -B extensions/reference-host/host.py target/debug/nxa --transfer
+python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
 ```
 
 `--digest SHA256` checks the candidate payload on every launch; it is the hook
-for pinning the signed candidate in 26J.5. On macOS, build with
+for pinning the signed candidate in 26J.5. `--failures` adds the approval
+timeout, malformed-reply, disconnect and operator-revocation scenarios; the
+default run keeps the fast deterministic scenarios. On macOS, build with
 `cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
 before using `--transfer`.
 

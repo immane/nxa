@@ -56,6 +56,7 @@ const REQUEST_BYTES: usize = 16 * 1024;
 const REQUEST_TOKENS: u64 = 6_000;
 
 trait PeerBackend: Send + Sync {
+    fn configured(&self, capability: &str) -> bool;
     fn has(&self, capability: &str) -> bool;
     fn live(&self) -> bool;
     fn call(&self, capability: &str, payload: Value, timeout: Duration) -> Option<Value>;
@@ -74,6 +75,10 @@ trait PeerBackend: Send + Sync {
 }
 
 impl PeerBackend for super::Peer {
+    fn configured(&self, capability: &str) -> bool {
+        super::Peer::configured(self, capability)
+    }
+
     fn has(&self, capability: &str) -> bool {
         super::Peer::has(self, capability)
     }
@@ -894,9 +899,13 @@ fn compose_with<P: PeerBackend + 'static>(
     runtime: Runtime,
     peer: Arc<P>,
 ) -> Runtime {
-    let has_context =
-        peer.has(CAP_CONTEXT_READ) || peer.has(CAP_CONTEXT_CONTRIBUTE) || peer.has(CAP_SKILL);
-    let has_review = peer.has(CAP_REVIEW_RESULT);
+    // Mandatory gates are selected from the immutable launch configuration.
+    // Revocation or disconnect keeps them installed so newly composed runtimes
+    // fail closed instead of silently dropping the required review hook.
+    let has_context = peer.configured(CAP_CONTEXT_READ)
+        || peer.configured(CAP_CONTEXT_CONTRIBUTE)
+        || peer.configured(CAP_SKILL);
+    let has_review = peer.configured(CAP_REVIEW_RESULT);
     if !has_context && !has_review {
         return runtime;
     }
@@ -1127,6 +1136,10 @@ mod tests {
     }
 
     impl PeerBackend for FakePeer {
+        fn configured(&self, capability: &str) -> bool {
+            self.granted.contains(capability)
+        }
+
         fn has(&self, capability: &str) -> bool {
             self.granted.contains(capability)
         }

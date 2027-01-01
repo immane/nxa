@@ -771,6 +771,8 @@ pub struct Server {
     peer_decisions: Option<Arc<RuntimeComposer>>,
     #[cfg(unix)]
     peer_workspace: Option<peer::Workspace>,
+    #[cfg(unix)]
+    peer_controls: Vec<peer::BindingControl>,
     lifecycle: Option<Arc<SessionLifecycle>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
     runtime_composer: Option<Arc<RuntimeComposer>>,
@@ -1034,6 +1036,8 @@ impl Server {
             peer_decisions: None,
             #[cfg(unix)]
             peer_workspace: None,
+            #[cfg(unix)]
+            peer_controls: Vec::new(),
             lifecycle: None,
             profile_resolver: None,
             runtime_composer: None,
@@ -2671,7 +2675,7 @@ impl Server {
             && request.method == "POST"
             && matches!(
                 request.path.as_str(),
-                "/peer/operator/restore" | "/peer/operator/transfer"
+                "/peer/operator/restore" | "/peer/operator/transfer" | "/peer/operator/revoke"
             )
         {
             return Some(peer::operator(self, request));

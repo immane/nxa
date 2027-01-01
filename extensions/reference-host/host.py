@@ -185,29 +185,29 @@ class TraceLog:
         self.path = path
 
     def events(self):
-        result = []
         try:
             text = self.path.read_text(encoding="utf-8")
         except OSError:
-            return result
+            fail("reference host trace unavailable")
+        result = []
         for line in text.splitlines():
             if not line:
                 continue
             try:
                 item = json.loads(line, object_pairs_hook=unique_object)
             except (HostError, TypeError, ValueError):
-                continue
-            if isinstance(item, dict):
-                result.append(item)
+                fail("reference host trace is malformed")
+            if not isinstance(item, dict):
+                fail("reference host trace is malformed")
+            if item.get("event") == "error":
+                fail("reference host error: %s" % item.get("message", "unknown"))
+            result.append(item)
         return result
 
     def wait(self, predicate, timeout=20.0, label="reference host trace"):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             events = self.events()
-            for event in events:
-                if event.get("event") == "error":
-                    fail("%s error: %s" % (label, event.get("message", "unknown")))
             if predicate(events):
                 return events
             time.sleep(0.01)
@@ -225,6 +225,11 @@ def check_trace_isolation(events, fixture):
     for name in fixture.get("forbid_env", []):
         if name in environment:
             fail("reference host inherited a forbidden environment variable")
+    if not any(event.get("event") == "ready" for event in events):
+        fail("reference host did not record a ready negotiation")
+    role = startup[0].get("role")
+    if role != "controller" and not any(event.get("event") == "listening" for event in events):
+        fail("reference host did not record callback readiness")
 
 
 class Server:
@@ -274,6 +279,51 @@ class Server:
         )
         self.stderr_seen = b""
         self.port = self._wait_for_port()
+        self._log_lock = threading.Lock()
+        self._log_data = bytearray(self.stderr_seen)
+        self._log_stream = self.process.stderr
+        self._log_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._log_thread.start()
+
+    def _drain_stderr(self):
+        stream = self._log_stream
+        if stream is None:
+            return
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                with self._log_lock:
+                    self._log_data.extend(chunk)
+                    if len(self._log_data) > 262144:
+                        del self._log_data[:-262144]
+        except (OSError, ValueError):
+            pass
+
+    def logs(self):
+        thread = getattr(self, "_log_thread", None)
+        if thread is not None:
+            thread.join(timeout=0.01)
+        with self._log_lock:
+            return bytes(self._log_data).decode("utf-8", "replace")
+
+    def decision_lines(self, reason):
+        pattern = re.compile(
+            r"\bevent=peer\.decision\b[^\n]*\boutcome=denied\b[^\n]*\breason="
+            + re.escape(reason)
+            + r"(?=\s|$)"
+        )
+        return [line for line in self.logs().splitlines() if pattern.search(line)]
+
+    def wait_decision(self, reason, minimum=1, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            lines = self.decision_lines(reason)
+            if len(lines) >= minimum:
+                return lines
+            time.sleep(0.01)
+        fail("dedicated server did not record denial reason " + reason)
 
     def _wait_for_port(self):
         deadline = time.monotonic() + 20.0
@@ -355,21 +405,95 @@ class Server:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-            remaining = b""
+            thread = getattr(self, "_log_thread", None)
+            if thread is not None:
+                thread.join(timeout=2.0)
             try:
                 if process.stderr is not None:
-                    remaining = process.stderr.read() or b""
                     process.stderr.close()
             except OSError:
                 pass
             if process.returncode not in (0, -15):
-                sys.stderr.write((self.stderr_seen + remaining).decode("utf-8", "replace"))
+                sys.stderr.write("reference host: dedicated server exited abnormally\n")
         finally:
             self.process = None
 
 
-def terminal_in_sse(raw):
-    return b'"outcome":"completed"' in raw
+def parse_sse(raw, label="run", expected_run=None):
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        fail(label + " SSE is not UTF-8")
+    events = []
+    frame_id = None
+    data = None
+    expected = 0
+    for line in text.splitlines():
+        if line == "":
+            if frame_id is None and data is None:
+                continue
+            if frame_id is None or data is None:
+                fail(label + " SSE frame is incomplete")
+            try:
+                event = json.loads(data, object_pairs_hook=unique_object)
+            except (HostError, TypeError, ValueError):
+                fail(label + " SSE data is malformed")
+            if not isinstance(event, dict) or set(event) != {"seq", "run", "kind", "terminal", "detail"}:
+                fail(label + " SSE event shape is invalid")
+            if (
+                not isinstance(event["seq"], int)
+                or isinstance(event["seq"], bool)
+                or event["seq"] != frame_id
+                or frame_id != expected
+                or not isinstance(event["run"], str)
+                or not event["run"]
+                or (expected_run is not None and event["run"] != expected_run)
+                or not isinstance(event["kind"], str)
+                or not event["kind"]
+                or not isinstance(event["terminal"], bool)
+                or not isinstance(event["detail"], dict)
+            ):
+                fail(label + " SSE event values are invalid")
+            events.append(event)
+            expected += 1
+            frame_id = None
+            data = None
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("id: "):
+            if frame_id is not None or data is not None:
+                fail(label + " SSE frame ordering is invalid")
+            value = line[4:]
+            if not value.isdigit():
+                fail(label + " SSE id is invalid")
+            frame_id = int(value)
+        elif line.startswith("data: "):
+            if data is not None or frame_id is None:
+                fail(label + " SSE frame ordering is invalid")
+            data = line[6:]
+        else:
+            fail(label + " SSE line is invalid")
+    if frame_id is not None or data is not None:
+        fail(label + " SSE frame is incomplete")
+    if not events:
+        fail(label + " SSE contained no events")
+    terminals = [event for event in events if event["terminal"]]
+    if len(terminals) != 1 or terminals[0] is not events[-1]:
+        fail(label + " SSE terminal event is invalid")
+    if events[-1]["kind"] != "run-finished":
+        fail(label + " SSE terminal kind is invalid")
+    return events
+
+
+def completed_sse(raw, label="run", expected_run=None):
+    events = parse_sse(raw, label, expected_run)
+    if any(event["kind"] == "approval-required" for event in events):
+        fail(label + " emitted an approval prompt")
+    terminal = events[-1]["detail"]
+    if "error" not in terminal or terminal.get("outcome") != "completed" or terminal["error"] is not None:
+        fail(label + " did not complete")
+    return events
 
 
 class MockProvider(http.server.BaseHTTPRequestHandler):
@@ -394,6 +518,53 @@ class MockProvider(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def run_limits(binary, digest):
+    fixture = load_fixture("limits")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        server = Server(
+            binary,
+            root,
+            fixture,
+            [
+                "--tools",
+                "real",
+                "--strict-tools",
+                "--tools-root",
+                str(workspace),
+                "--session-store",
+                str(root / "sessions"),
+            ],
+            digest=digest,
+            refuse_without_auth=True,
+        )
+        try:
+            peer = server.traces["limit-peer"]
+            events = peer.wait(
+                lambda items: any(event.get("event") == "ready" for event in items),
+                timeout=10.0,
+                label="limits peer",
+            )
+            check_trace_isolation(events, fixture)
+            binding = fixture["bindings"][0]
+            if len(binding["capabilities"]) != 15 or len(binding["optional"]) != 32:
+                fail("limits fixture does not exercise both offered capability bounds")
+            ready = next(event for event in events if event.get("event") == "ready")
+            granted = set(ready.get("granted", []))
+            supported = set(ready.get("supported", []))
+            required = set(binding["capabilities"])
+            if granted != required or supported != required:
+                fail("limits fixture granted or supported capability set mismatch")
+            if granted.intersection(binding["optional"]):
+                fail("limits fixture granted an unrequested optional capability")
+            if server.process.poll() is not None:
+                fail("dedicated server exited while negotiating the largest controller offer")
+        finally:
+            server.close()
 
 
 def run_runtime(binary, digest):
@@ -498,11 +669,9 @@ def run_tracked(binary, digest, fixture_name):
             run = accepted.get("run")
             conn, response = server.open_events(sid, run)
             try:
-                events = response.read()
+                completed_sse(response.read(), "tracked run", run)
             finally:
                 conn.close()
-            if not terminal_in_sse(events):
-                fail("tracked run did not complete")
             provider_events = server.traces["provider-peer"].events()
             check_trace_isolation(provider_events, fixture)
             if not any(event.get("action") == "open" for event in provider_events if event.get("event") == "callback"):
@@ -561,6 +730,463 @@ def run_tracked(binary, digest, fixture_name):
             server.close()
 
 
+def run_approval_mixed(binary, digest):
+    fixture = load_fixture("approval-allow-deny")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        server = Server(
+            binary,
+            root,
+            fixture,
+            ["--tools", "real", "--permission-mode", "strict", "--tools-root", str(workspace)],
+            digest=digest,
+        )
+        try:
+            session = server.post(
+                "/sessions",
+                {"project": "default", "provider": "broker", "model": "m"},
+                expected=201,
+            )
+            sid = session.get("session")
+            accepted = server.post("/sessions/%s/runs" % sid, {"input": "write twice"}, expected=201)
+            run = accepted.get("run")
+            conn, response = server.open_events(sid, run)
+            try:
+                sse_events = completed_sse(response.read(), "approval allow/deny run", run)
+            finally:
+                conn.close()
+            started = [event["detail"] for event in sse_events if event["kind"] == "tool-started"]
+            finished = [event["detail"] for event in sse_events if event["kind"] == "tool-finished"]
+            if len(started) != 1 or started[0].get("tool") != "host_write":
+                fail("allowed write did not start exactly once")
+            if len(finished) != 2:
+                fail("approval allow/deny run did not report two tool outcomes")
+            first_outcome = finished[0].get("outcome", {})
+            second_outcome = finished[1].get("outcome", {})
+            if (
+                first_outcome.get("status") != "Succeeded"
+                or first_outcome.get("effect") != "KnownApplied"
+                or second_outcome.get("status") != "Denied"
+                or second_outcome.get("effect") != "NotStarted"
+                or second_outcome.get("evidence") != "HostObserved"
+            ):
+                fail("approval allow/deny tool outcomes mismatch")
+            if started[0].get("call") != finished[0].get("call") or finished[0].get("call") == finished[1].get("call"):
+                fail("approval tool call correlation mismatch")
+            provider = server.traces["provider-peer"]
+            provider_events = provider.wait(
+                lambda items: len(
+                    [event for event in items if event.get("event") == "callback" and event.get("action") == "open"]
+                ) == 3,
+                timeout=5.0,
+                label="provider",
+            )
+            check_trace_isolation(provider_events, fixture)
+            opens = [
+                event.get("turn")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "open"
+            ]
+            closes = [
+                event.get("stream")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "close"
+            ]
+            if opens != [1, 2, 3] or closes != ["stream-1", "stream-2", "stream-3"]:
+                fail("provider turn or close sequence mismatch")
+            approval_events = server.traces["approval-peer"].events()
+            check_trace_isolation(approval_events, fixture)
+            approval_callbacks = [event for event in approval_events if event.get("event") == "callback"]
+            if [
+                (event.get("action"), event.get("decision")) for event in approval_callbacks
+            ] != [("decide", "allow"), ("decide", "deny")]:
+                fail("approval allow/deny decision sequence mismatch")
+            if any(event.get("event") in ("cancel", "disconnect") for event in approval_events):
+                fail("approval allow/deny run observed an unexpected transport fault")
+            backend = server.traces["backend-peer"]
+            backend_events = backend.wait(
+                lambda items: len([event for event in items if event.get("event") == "callback"]) == 3,
+                timeout=5.0,
+                label="backend",
+            )
+            check_trace_isolation(backend_events, fixture)
+            callbacks = [event for event in backend_events if event.get("event") == "callback"]
+            if [event.get("action") for event in callbacks] != ["plan", "capture", "apply"]:
+                fail("allowed write did not execute exactly once")
+            if any(
+                event.get("file") != "first" or event.get("session") != sid or event.get("run") != run
+                for event in callbacks
+            ):
+                fail("approval write binding mismatch")
+            if len({event.get("call") for event in callbacks}) != 1 or callbacks[0].get("call") != finished[0].get("call"):
+                fail("backend callback call correlation mismatch")
+            if callbacks[1].get("checkpoint") != callbacks[2].get("checkpoint"):
+                fail("backend checkpoint correlation mismatch")
+            if callbacks[2].get("conflict") is not False:
+                fail("allowed write reported a conflict")
+            if (workspace / "first").exists() or (workspace / "second").exists():
+                fail("approval writes modified the workspace")
+        finally:
+            server.close()
+
+
+def run_approval_failure(binary, digest, fixture_name):
+    fixture = load_fixture(fixture_name)
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        server = Server(
+            binary,
+            root,
+            fixture,
+            ["--tools", "real", "--permission-mode", "strict", "--tools-root", str(workspace)],
+            digest=digest,
+        )
+        try:
+            session = server.post(
+                "/sessions",
+                {"project": "default", "provider": "broker", "model": "m"},
+                expected=201,
+            )
+            sid = session.get("session")
+            accepted = server.post("/sessions/%s/runs" % sid, {"input": "write once"}, expected=201)
+            run = accepted.get("run")
+            conn, response = server.open_events(sid, run)
+            try:
+                sse_events = completed_sse(response.read(), "approval failure run", run)
+            finally:
+                conn.close()
+            if any(event["kind"] == "tool-started" for event in sse_events):
+                fail("failed approval started tool execution")
+            finished = [event["detail"] for event in sse_events if event["kind"] == "tool-finished"]
+            if len(finished) != 1:
+                fail("failed approval did not report one denied tool outcome")
+            outcome = finished[0].get("outcome", {})
+            if (
+                outcome.get("status") != "Denied"
+                or outcome.get("effect") != "NotStarted"
+                or outcome.get("evidence") != "HostObserved"
+            ):
+                fail("failed approval tool outcome was not denied before execution")
+            provider = server.traces["provider-peer"]
+            provider_events = provider.wait(
+                lambda items: len(
+                    [event for event in items if event.get("event") == "callback" and event.get("action") == "open"]
+                ) == 2,
+                timeout=5.0,
+                label="provider",
+            )
+            check_trace_isolation(provider_events, fixture)
+            opens = [
+                event.get("turn")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "open"
+            ]
+            closes = [
+                event.get("stream")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "close"
+            ]
+            if opens != [1, 2] or closes != ["stream-1", "stream-2"]:
+                fail("provider retried or failed to close after approval denial")
+            expected = {
+                "approval-timeout": {"action": "timeout", "mode": "timeout", "cancel": True, "disconnect": False},
+                "approval-malformed": {"action": "malformed", "mode": "malformed", "cancel": False, "disconnect": False},
+                "approval-disconnect": {"action": "disconnect", "mode": "disconnect", "cancel": False, "disconnect": True},
+            }[fixture_name]
+            approval = server.traces["approval-peer"]
+
+            def expected_trace(events):
+                callbacks = [event for event in events if event.get("event") == "callback"]
+                if len(callbacks) != 1:
+                    return False
+                if callbacks[0].get("action") != expected["action"] or callbacks[0].get("mode") != expected["mode"]:
+                    return False
+                if expected["cancel"]:
+                    cancels = [event for event in events if event.get("event") == "cancel"]
+                    return len(cancels) == 1 and cancels[0].get("id") == callbacks[0].get("id")
+                return True
+
+            approval_events = approval.wait(expected_trace, timeout=5.0, label="approval")
+            check_trace_isolation(approval_events, fixture)
+            callbacks = [event for event in approval_events if event.get("event") == "callback"]
+            if len(callbacks) != 1:
+                fail("failed approval retried or changed its callback count")
+            cancels = [event for event in approval_events if event.get("event") == "cancel"]
+            if expected["cancel"]:
+                if len(cancels) != 1 or cancels[0].get("id") != callbacks[0].get("id"):
+                    fail("approval timeout was not paired with one cancellation")
+            elif cancels:
+                fail("approval failure observed an unexpected cancellation")
+            disconnects = [event for event in approval_events if event.get("event") == "disconnect"]
+            if expected["disconnect"]:
+                if len(disconnects) != 1 or disconnects[0].get("id") != callbacks[0].get("id"):
+                    fail("approval disconnect was not recorded once")
+            elif disconnects:
+                fail("approval failure observed an unexpected disconnect")
+            backend_events = server.traces["backend-peer"].events()
+            check_trace_isolation(backend_events, fixture)
+            if any(event.get("event") == "callback" for event in backend_events):
+                fail("failed approval reached external execution")
+            if (workspace / "note").exists():
+                fail("failed approval modified the workspace")
+            server.wait_decision(
+                {
+                    "approval-timeout": "expired",
+                    "approval-malformed": "malformed-reply",
+                    "approval-disconnect": "disconnected",
+                }[fixture_name],
+                timeout=5.0,
+            )
+        finally:
+            server.close()
+
+
+def run_approval_revoked(binary, digest):
+    fixture = load_fixture("approval-revoked")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        server = Server(
+            binary,
+            root,
+            fixture,
+            ["--tools", "real", "--permission-mode", "strict", "--tools-root", str(workspace)],
+            digest=digest,
+        )
+        try:
+            session = server.post(
+                "/sessions",
+                {"project": "default", "provider": "broker", "model": "m"},
+                expected=201,
+            )
+            sid = session.get("session")
+            accepted = server.post("/sessions/%s/runs" % sid, {"input": "write once"}, expected=201)
+            run = accepted.get("run")
+            conn, response = server.open_events(sid, run)
+            try:
+                approval = server.traces["approval-peer"]
+                approval_events = approval.wait(
+                    lambda items: len(
+                        [
+                            event
+                            for event in items
+                            if event.get("event") == "callback" and event.get("action") == "timeout"
+                        ]
+                    )
+                    == 1,
+                    timeout=4.0,
+                    label="approval callback",
+                )
+                target = {
+                    "principal": "approval-peer",
+                    "installation": "2222222222222222222222222222222222222222222222222222222222222222",
+                }
+                path = "/peer/operator/revoke"
+                server.post(path, target, expected=401, auth=False)
+                server.post(
+                    path,
+                    dict(target, installation="0" * 64),
+                    expected=403,
+                )
+                if server.post(path, target, expected=200) != {"revoked": True}:
+                    fail("approval revocation receipt mismatch")
+                server.post(path, target, expected=409)
+                sse_events = completed_sse(response.read(), "approval revoked run", run)
+            finally:
+                conn.close()
+            if any(event["kind"] == "tool-started" for event in sse_events):
+                fail("revoked approval started tool execution")
+            finished = [event["detail"] for event in sse_events if event["kind"] == "tool-finished"]
+            if len(finished) != 1:
+                fail("revoked approval did not report one denied tool outcome")
+            outcome = finished[0].get("outcome", {})
+            if (
+                outcome.get("status") != "Denied"
+                or outcome.get("effect") != "NotStarted"
+                or outcome.get("evidence") != "HostObserved"
+            ):
+                fail("revoked approval tool outcome was not denied before execution")
+            if (workspace / "note").exists():
+                fail("revoked approval modified the workspace")
+            server.wait_decision("provider-revoked", timeout=5.0)
+
+            def denied_after_revocation(target_session, label):
+                before = len(server.decision_lines("not-delegated"))
+                accepted = server.post(
+                    "/sessions/%s/runs" % target_session,
+                    {"input": "write again"},
+                    expected=201,
+                )
+                next_run = accepted.get("run")
+                conn, response = server.open_events(target_session, next_run)
+                try:
+                    next_events = completed_sse(response.read(), label, next_run)
+                finally:
+                    conn.close()
+                if any(event["kind"] == "tool-started" for event in next_events):
+                    fail(label + " started tool execution")
+                settled = [event["detail"] for event in next_events if event["kind"] == "tool-finished"]
+                if len(settled) != 1:
+                    fail(label + " did not report one denied tool outcome")
+                outcome = settled[0].get("outcome", {})
+                if (
+                    outcome.get("status") != "Denied"
+                    or outcome.get("effect") != "NotStarted"
+                    or outcome.get("evidence") != "HostObserved"
+                ):
+                    fail(label + " did not deny before execution")
+                server.wait_decision("not-delegated", minimum=before + 1, timeout=5.0)
+
+            denied_after_revocation(sid, "approval revoked existing session")
+            second = server.post(
+                "/sessions",
+                {"project": "default", "provider": "broker", "model": "m"},
+                expected=201,
+            )
+            denied_after_revocation(second.get("session"), "approval revoked new session")
+
+            provider = server.traces["provider-peer"]
+            provider_events = provider.wait(
+                lambda items: len(
+                    [event for event in items if event.get("event") == "callback" and event.get("action") == "open"]
+                )
+                == 6,
+                timeout=5.0,
+                label="provider",
+            )
+            check_trace_isolation(provider_events, fixture)
+            opens = [
+                event.get("turn")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "open"
+            ]
+            closes = [
+                event.get("stream")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "close"
+            ]
+            if opens != [1, 2, 3, 4, 5, 6] or closes != ["stream-%d" % index for index in range(1, 7)]:
+                fail("revoked approval provider turn or close sequence mismatch")
+            approval_events = approval.events()
+            check_trace_isolation(approval_events, fixture)
+            callbacks = [event for event in approval_events if event.get("event") == "callback"]
+            if len(callbacks) != 1 or callbacks[0].get("action") != "timeout":
+                fail("revoked approval callback count mismatch")
+            if any(event.get("event") == "cancel" for event in approval_events):
+                fail("revoked approval emitted a cancellation instead of revocation")
+            backend_events = server.traces["backend-peer"].events()
+            check_trace_isolation(backend_events, fixture)
+            if any(event.get("event") == "callback" for event in backend_events):
+                fail("revoked approval reached external execution")
+            if (workspace / "note").exists():
+                fail("revoked approval modified the workspace")
+        finally:
+            server.close()
+
+
+def run_composition_revoked(binary, digest):
+    fixture = load_fixture("composition-revoked")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve(strict=True)
+        workspace = root / "project"
+        workspace.mkdir(mode=0o700)
+        server = Server(
+            binary,
+            root,
+            fixture,
+            ["--tools", "real", "--permission-mode", "strict", "--tools-root", str(workspace)],
+            digest=digest,
+        )
+        try:
+            def run_once(target_session, input_text, label):
+                accepted = server.post(
+                    "/sessions/%s/runs" % target_session,
+                    {"input": input_text},
+                    expected=201,
+                )
+                run = accepted.get("run")
+                conn, response = server.open_events(target_session, run)
+                try:
+                    events = parse_sse(response.read(), label, run)
+                finally:
+                    conn.close()
+                if any(event["kind"] == "approval-required" for event in events):
+                    fail(label + " emitted an approval prompt")
+                return events
+
+            first = server.post(
+                "/sessions",
+                {"project": "default", "provider": "broker", "model": "m"},
+                expected=201,
+            )
+            first_events = run_once(first.get("session"), "first", "composition first run")
+            if first_events[-1]["detail"].get("outcome") != "completed":
+                fail("composition first run did not complete")
+            review = server.traces["review-peer"]
+            review_events = review.wait(
+                lambda items: len(
+                    [event for event in items if event.get("event") == "callback" and event.get("op") == "review.result.v1"]
+                )
+                == 1,
+                timeout=5.0,
+                label="review",
+            )
+            check_trace_isolation(review_events, fixture)
+            server.post(
+                "/peer/operator/revoke",
+                {
+                    "principal": "review-peer",
+                    "installation": "5555555555555555555555555555555555555555555555555555555555555555",
+                },
+                expected=200,
+            )
+            following = [("composition existing session", first.get("session"))]
+            second = server.post(
+                "/sessions",
+                {"project": "default", "provider": "broker", "model": "m"},
+                expected=201,
+            )
+            following.append(("composition new session", second.get("session")))
+            for label, sid in following:
+                events = run_once(sid, "after revoke", label)
+                terminal = events[-1]["detail"]
+                if terminal.get("outcome") != "refused" or terminal.get("error") is not None:
+                    fail(label + " did not refuse without its required review gate")
+            provider = server.traces["provider-peer"]
+            provider_events = provider.wait(
+                lambda items: len(
+                    [event for event in items if event.get("event") == "callback" and event.get("action") == "open"]
+                )
+                == 3,
+                timeout=5.0,
+                label="provider",
+            )
+            check_trace_isolation(provider_events, fixture)
+            if [
+                event.get("turn")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "open"
+            ] != [1, 2, 3]:
+                fail("composition revoked provider turn sequence mismatch")
+            if [
+                event.get("stream")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "close"
+            ] != ["stream-1", "stream-2", "stream-3"]:
+                fail("composition revoked provider close sequence mismatch")
+            review_events = review.events()
+            check_trace_isolation(review_events, fixture)
+            if len([event for event in review_events if event.get("event") == "callback"]) != 1:
+                fail("composition review callback ran after revocation")
+        finally:
+            server.close()
+
+
 def run_tools(binary, digest):
     fixture = load_fixture("tools")
     with tempfile.TemporaryDirectory() as temporary:
@@ -588,11 +1214,9 @@ def run_tools(binary, digest):
             run = accepted.get("run")
             conn, response = server.open_events(sid, run)
             try:
-                events = response.read()
+                completed_sse(response.read(), "tool run", run)
             finally:
                 conn.close()
-            if not terminal_in_sse(events):
-                fail("tool run did not complete")
             provider_events = server.traces["provider-peer"].events()
             check_trace_isolation(provider_events, fixture)
             if not any(event.get("action") == "open" for event in provider_events if event.get("event") == "callback"):
@@ -634,12 +1258,17 @@ def run_transfer(binary, digest):
             run = accepted.get("run")
             conn, response = server.open_events(sid, run)
             call = None
+            stream = bytearray()
             try:
                 for line in response:
-                    if not line.startswith(b"data:"):
+                    stream.extend(line)
+                    if not line.startswith(b"data: "):
                         continue
-                    event = json.loads(line[5:])
-                    if event.get("kind") == "tool-started":
+                    try:
+                        event = json.loads(line[6:])
+                    except (TypeError, ValueError):
+                        fail("transfer SSE data is malformed")
+                    if isinstance(event, dict) and event.get("kind") == "tool-started":
                         call = event.get("detail", {}).get("call")
                         break
                 if call is None:
@@ -659,28 +1288,40 @@ def run_transfer(binary, digest):
                 if server.post(path, transfer, expected=200) != receipt:
                     fail("foreground transfer replay changed its receipt")
                 server.post("/sessions/%s/tasks/%s/stop" % (sid, receipt.get("task_id")), {}, expected=200)
-                events = response.read()
+                stream.extend(response.read())
             finally:
                 conn.close()
-            if not terminal_in_sse(events):
-                fail("transfer run did not complete")
+            sse_events = completed_sse(bytes(stream), "transfer run", run)
+            started = [event["detail"] for event in sse_events if event["kind"] == "tool-started"]
+            if len(started) != 1 or started[0].get("call") != call or started[0].get("tool") != "host_exec":
+                fail("foreground command start correlation mismatch")
             if len((workspace / "launches").read_text(encoding="utf-8").splitlines()) != 1:
                 fail("foreground command was launched more than once")
             provider_events = server.traces["provider-peer"].events()
             check_trace_isolation(provider_events, fixture)
+            if [
+                event.get("turn")
+                for event in provider_events
+                if event.get("event") == "callback" and event.get("action") == "open"
+            ] != [1, 2]:
+                fail("transfer provider turn sequence mismatch")
             approval_events = server.traces["approval-peer"].events()
             check_trace_isolation(approval_events, fixture)
+            if any(event.get("event") in ("callback", "cancel", "disconnect") for event in approval_events):
+                fail("transfer invoked the approval peer unexpectedly")
         finally:
             server.close()
 
 
 def main(argv):
+    usage = "usage: python3 -B extensions/reference-host/host.py BINARY [--digest SHA256] [--transfer] [--failures]\n"
     if len(argv) < 2:
-        sys.stderr.write("usage: python3 -B extensions/reference-host/host.py BINARY [--digest SHA256] [--transfer]\n")
+        sys.stderr.write(usage)
         return 2
     binary = Path(argv[1]).resolve(strict=True)
     digest = None
     transfer = False
+    failures = False
     index = 2
     while index < len(argv):
         if argv[index] == "--digest" and index + 1 < len(argv) and digest is None:
@@ -689,20 +1330,33 @@ def main(argv):
         elif argv[index] == "--transfer" and not transfer:
             transfer = True
             index += 1
+        elif argv[index] == "--failures" and not failures:
+            failures = True
+            index += 1
         else:
-            sys.stderr.write("usage: python3 -B extensions/reference-host/host.py BINARY [--digest SHA256] [--transfer]\n")
+            sys.stderr.write(usage)
             return 2
     if digest is not None and not DIGEST_PATTERN.fullmatch(digest):
         sys.stderr.write("reference host: digest must be 64 lowercase hex digits\n")
         return 2
     os.umask(0o077)
     scenarios = [
+        ("limits", run_limits),
         ("runtime", run_runtime),
+        ("approval-allow-deny", run_approval_mixed),
         ("tools", run_tools),
         ("tracked-allow", lambda b, d: run_tracked(b, d, "tracked-allow")),
         ("tracked-deny", lambda b, d: run_tracked(b, d, "tracked-deny")),
         ("tracked-bad-ack", lambda b, d: run_tracked(b, d, "tracked-bad-ack")),
     ]
+    if failures:
+        scenarios.extend([
+            ("approval-timeout", lambda b, d: run_approval_failure(b, d, "approval-timeout")),
+            ("approval-malformed", lambda b, d: run_approval_failure(b, d, "approval-malformed")),
+            ("approval-disconnect", lambda b, d: run_approval_failure(b, d, "approval-disconnect")),
+            ("approval-revoked", run_approval_revoked),
+            ("composition-revoked", run_composition_revoked),
+        ])
     if transfer:
         scenarios.append(("transfer", run_transfer))
     name = "startup"

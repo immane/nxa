@@ -55,6 +55,13 @@ fn label(value: &Value) -> Result<&str, &'static str> {
         .ok_or(INVALID)
 }
 
+fn valid_installation(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
 struct Binding {
     principal: String,
     installation: String,
@@ -63,6 +70,22 @@ struct Binding {
     capabilities: BTreeSet<String>,
     connection: String,
     expires: Instant,
+}
+
+pub(crate) struct BindingControl {
+    principal: String,
+    installation: String,
+    peer: Arc<transport::Peer>,
+}
+
+impl BindingControl {
+    pub(crate) fn matches(&self, principal: &str, installation: &str) -> bool {
+        self.principal == principal && self.installation == installation
+    }
+
+    pub(crate) fn revoke(&self) -> bool {
+        self.peer.revoke()
+    }
 }
 
 pub(crate) struct Launch {
@@ -104,6 +127,7 @@ pub(crate) fn install(server: &mut Server, raw: &str) -> Result<Launch, &'static
     let mut roles = BTreeSet::new();
     let mut composer = None;
     let mut decisions = None;
+    let mut controls = Vec::new();
     let expires = Instant::now() + TTL;
     for spec in bindings {
         fields(
@@ -120,11 +144,7 @@ pub(crate) fn install(server: &mut Server, raw: &str) -> Result<Launch, &'static
         let principal = label(&spec["principal"])?;
         let installation = spec["installation"]
             .as_str()
-            .filter(|s| {
-                s.len() == 64
-                    && s.bytes()
-                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            })
+            .filter(|s| valid_installation(s))
             .ok_or(INVALID)?;
         if !installations.insert(installation) {
             return Err(INVALID);
@@ -230,6 +250,11 @@ pub(crate) fn install(server: &mut Server, raw: &str) -> Result<Launch, &'static
         }
         let channel = Channel::open(executable, binding, owner.as_ref())?;
         let peer = channel.peer.clone();
+        controls.push(BindingControl {
+            principal: principal.to_owned(),
+            installation: installation.to_owned(),
+            peer: peer.clone(),
+        });
         match role {
             "provider" | "tools" => {
                 if role == "tools"
@@ -262,6 +287,7 @@ pub(crate) fn install(server: &mut Server, raw: &str) -> Result<Launch, &'static
         return Err(INVALID);
     }
     server.peer_target = Some((provider.into(), model.into()));
+    server.peer_controls = controls;
     server.set_extension_control(control.clone());
     if let Some(peer) = decisions {
         server.peer_decisions = Some(Arc::new(move |_, runtime| {

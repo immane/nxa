@@ -204,6 +204,22 @@ request cancellation; preview redaction without raw arguments; and exact
 provider identity/grant binding.
 
 The server unit suite exercises these cases. `scripts/check-runtime-peer.py`
-also checks allow and deny from a separate decision process. Denial prevents
-even the external write planning callback. Signed reference-host acceptance
-remains open.
+also checks allow, deny, timeout, malformed reply, disconnect and operator
+revocation from separate decision processes. The external approval suite
+checks that denial prevents backend planning/apply, that the driver rejects
+approval prompts and retries, and that the server audit log records
+`reason=provider-revoked` after an authenticated operator revocation. Signed
+reference-host acceptance remains open.
+
+The dedicated server exposes `POST /peer/operator/revoke` only behind its
+loopback operator bearer. The closed body `{principal,installation}` selects
+one live binding; revocation serializes with disconnect, clears pending
+callbacks and withholds all of its capabilities so a pending decision denies
+with `provider-revoked` without a human prompt. Repeated revocation or an
+already disconnected/expired binding returns `409`, unknown or mismatched
+bindings return `403`, and unauthenticated requests return `401`. Approval and
+required review adapters are selected from the immutable launch configuration,
+so revocation never removes a mandatory gate from later runs or newly created
+sessions. The independent reference host exercises the pending denial plus
+existing-session and new-session denials (`approval-revoked` and
+`composition-revoked`).

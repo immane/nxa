@@ -85,7 +85,9 @@ struct Pending {
 pub(super) struct Peer {
     binding: Binding,
     socket: UnixStream,
+    lifecycle: Mutex<()>,
     active: AtomicBool,
+    revoked: AtomicBool,
     revoke: Option<Box<dyn Fn() + Send + Sync>>,
     next: AtomicU64,
     pending: Mutex<BTreeMap<u64, Pending>>,
@@ -117,8 +119,20 @@ impl Peer {
     pub(super) fn live(&self) -> bool {
         self.active.load(Ordering::Acquire) && Instant::now() < self.binding.expires
     }
-    pub(super) fn has(&self, cap: &str) -> bool {
+    pub(super) fn configured(&self, cap: &str) -> bool {
         self.binding.capabilities.contains(cap)
+    }
+    pub(super) fn has(&self, cap: &str) -> bool {
+        !self.revoked.load(Ordering::Acquire) && self.configured(cap)
+    }
+    pub(super) fn revoke(&self) -> bool {
+        let _lifecycle = self.lifecycle.lock().expect("lifecycle");
+        if self.revoked.load(Ordering::Acquire) || !self.live() {
+            return false;
+        }
+        self.revoked.store(true, Ordering::Release);
+        self.stop_locked();
+        true
     }
     pub(super) fn connection(&self) -> &str {
         &self.binding.connection
@@ -139,7 +153,7 @@ impl Peer {
         &self.binding.model
     }
 
-    fn stop(&self) {
+    fn stop_locked(&self) {
         if self.active.swap(false, Ordering::AcqRel) {
             if let Some(revoke) = &self.revoke {
                 revoke();
@@ -147,6 +161,11 @@ impl Peer {
             let _ = self.socket.shutdown(Shutdown::Both);
             self.pending.lock().expect("pending").clear();
         }
+    }
+
+    fn stop(&self) {
+        let _lifecycle = self.lifecycle.lock().expect("lifecycle");
+        self.stop_locked();
     }
 
     fn send(&self, frame: Value, deadline: Instant) -> bool {
@@ -396,7 +415,9 @@ impl Channel {
         let peer = Arc::new(Peer {
             binding,
             socket,
+            lifecycle: Mutex::new(()),
             active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
             revoke: owner.map(|grant| Box::new(grant.revoker()) as Box<dyn Fn() + Send + Sync>),
             next: AtomicU64::new(1),
             pending: Mutex::new(BTreeMap::new()),
@@ -546,6 +567,132 @@ mod tests {
     }
 
     #[test]
+    fn revoke_clears_pending_callbacks_and_disables_every_capability() {
+        let (socket, _remote) = UnixStream::pair().unwrap();
+        let (outbound, _output) = mpsc::sync_channel(8);
+        let peer = Peer {
+            binding: binding(),
+            socket,
+            lifecycle: Mutex::new(()),
+            active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
+            revoke: None,
+            next: AtomicU64::new(1),
+            pending: Mutex::new(BTreeMap::new()),
+            outbound,
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let end = Instant::now() + Duration::from_secs(30);
+        let _waiting = peer
+            .begin("review.result.v1", json!({}), end, Answer::Blocking(tx))
+            .unwrap();
+        assert!(peer.has("review.result.v1"));
+        assert!(peer.revoke());
+        assert!(!peer.revoke());
+        assert!(peer.configured("review.result.v1"));
+        assert!(!peer.has("review.result.v1"));
+        assert!(!peer.live());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn concurrent_revocations_linearize_once_and_expired_revocation_is_refused() {
+        use std::sync::atomic::AtomicUsize;
+        let owner_calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&owner_calls);
+        let (socket, _remote) = UnixStream::pair().unwrap();
+        let (outbound, _output) = mpsc::sync_channel(8);
+        let peer = Arc::new(Peer {
+            binding: binding(),
+            socket,
+            lifecycle: Mutex::new(()),
+            active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
+            revoke: Some(Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })),
+            next: AtomicU64::new(1),
+            pending: Mutex::new(BTreeMap::new()),
+            outbound,
+        });
+        let first = Arc::clone(&peer);
+        let second = Arc::clone(&peer);
+        let left = std::thread::spawn(move || first.revoke());
+        let right = std::thread::spawn(move || second.revoke());
+        let left = left.join().unwrap();
+        let right = right.join().unwrap();
+        assert!(left ^ right, "exactly one revocation must linearize");
+        assert_eq!(owner_calls.load(Ordering::SeqCst), 1);
+        assert!(!peer.revoke());
+        assert_eq!(owner_calls.load(Ordering::SeqCst), 1);
+        assert!(peer.configured("review.result.v1"));
+        assert!(!peer.has("review.result.v1"));
+
+        let (socket, _remote) = UnixStream::pair().unwrap();
+        let (outbound, _output) = mpsc::sync_channel(8);
+        let mut expired = binding();
+        expired.expires = Instant::now() - Duration::from_secs(1);
+        let peer = Peer {
+            binding: expired,
+            socket,
+            lifecycle: Mutex::new(()),
+            active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
+            revoke: None,
+            next: AtomicU64::new(1),
+            pending: Mutex::new(BTreeMap::new()),
+            outbound,
+        };
+        assert!(!peer.revoke());
+        assert!(peer.has("review.result.v1"));
+        assert!(!peer.live());
+    }
+
+    #[test]
+    fn revoke_and_disconnect_serialize_owner_cleanup_once() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+        for _ in 0..32 {
+            let owner_calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&owner_calls);
+            let (socket, _remote) = UnixStream::pair().unwrap();
+            let (outbound, _output) = mpsc::sync_channel(8);
+            let peer = Arc::new(Peer {
+                binding: binding(),
+                socket,
+                lifecycle: Mutex::new(()),
+                active: AtomicBool::new(true),
+                revoked: AtomicBool::new(false),
+                revoke: Some(Box::new(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                })),
+                next: AtomicU64::new(1),
+                pending: Mutex::new(BTreeMap::new()),
+                outbound,
+            });
+            let barrier = Arc::new(Barrier::new(2));
+            let stopping = Arc::clone(&peer);
+            let stopping_barrier = Arc::clone(&barrier);
+            let stopping = std::thread::spawn(move || {
+                stopping_barrier.wait();
+                stopping.stop();
+            });
+            let revoking = Arc::clone(&peer);
+            let revoking_barrier = Arc::clone(&barrier);
+            let revoking = std::thread::spawn(move || {
+                revoking_barrier.wait();
+                revoking.revoke()
+            });
+            stopping.join().unwrap();
+            let revoked = revoking.join().unwrap();
+            assert_eq!(owner_calls.load(Ordering::SeqCst), 1);
+            assert!(!peer.live());
+            assert!(peer.configured("review.result.v1"));
+            assert_eq!(peer.has("review.result.v1"), !revoked);
+        }
+    }
+
+    #[test]
     fn bad_correlation_disconnects_and_wakes_all_waiters() {
         let (socket, mut remote) = UnixStream::pair().unwrap();
         let mut reader = BufReader::new(Reader {
@@ -556,7 +703,9 @@ mod tests {
         let peer = Peer {
             binding: binding(),
             socket,
+            lifecycle: Mutex::new(()),
             active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
             revoke: None,
             next: AtomicU64::new(1),
             pending: Mutex::new(BTreeMap::new()),

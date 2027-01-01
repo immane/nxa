@@ -70,3 +70,25 @@ returns 409. Uncertain application or restoration prevents further restore.
 The tracker is local to this activation, with no reopen or retention service.
 The development process test uses simulated state in an independent child;
 it does not validate a production storage implementation.
+
+## Operator binding revocation
+
+`POST /peer/operator/revoke` is available only on the dedicated authenticated
+loopback server. Its closed body `{principal,installation}` selects exactly one
+live launched binding. A first revocation returns `200 {"revoked":true}`, a
+repeat or already disconnected/expired binding returns `409`, an unknown or
+mismatched binding returns `403`, and an unauthenticated request returns `401`.
+
+Revocation serializes with disconnect, sets the binding's revoked flag, shuts
+down its socket and clears pending callbacks before returning success; child
+reaping completes asynchronously on the reader thread. Every live capability
+check fails thereafter, and a pending delegated approval observes
+`provider-revoked` rather than waiting for its timeout or a human prompt.
+Mandatory approval and required review adapters use the immutable launch
+configuration, not current capability membership, so existing and new sessions
+continue to deny or refuse without falling back. A permit consumed before the
+revocation is linearized as dispatched; later calls cannot use the binding. It
+does not alter other bindings, create a reusable grant, or expose a scoped
+`/extensions/v1/` route. The independent reference host exercises pending,
+existing-session and new-session cases with `approval-revoked` and
+`composition-revoked` under `--failures`.

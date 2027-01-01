@@ -70,8 +70,10 @@ after building the multicall. The driver uses disposable projects, copy-only
 role executables, deterministic JSON fixtures, a loopback mock and simulated
 storage in the reference backend process. `--digest SHA256` verifies the
 candidate before each launch; 26J.5 uses it for the signed candidate pin.
-`python3 -B scripts/check-runtime-peer.py` is a compatibility entry point for
-the same driver. On macOS, build with
+Append `--failures` to add fail-closed approval timeout, malformed-reply,
+disconnect and authenticated operator-revocation scenarios.
+`python3 -B scripts/check-runtime-peer.py` is a
+compatibility entry point for the same driver. On macOS, build with
 `cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
 and append `--transfer` to exercise a supervised local Development command,
 transfer replay and operator stop.

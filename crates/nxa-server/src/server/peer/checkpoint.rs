@@ -1,6 +1,6 @@
 //! The trusted external backend owns storage and atomic compare-and-swap.
 //! Core owns dispatch, capture ordering and independent operator restoration.
-use super::{Peer, Server, fields, label};
+use super::{Peer, Server, fields, label, valid_installation};
 use crate::http::{MAX_BODY_BYTES, Request, Response};
 use crate::server::{body_json, error_response, json_response};
 use nxa_core::{
@@ -191,6 +191,31 @@ pub(in crate::server) fn operator(server: &Server, request: &Request) -> Respons
     else {
         return error_response(400, "invalid operator action");
     };
+    if request.path == "/peer/operator/revoke" {
+        if fields(&body, &["principal", "installation"]).is_err() {
+            return refuse();
+        }
+        let (Ok(principal), Some(installation)) = (
+            label(&body["principal"]),
+            body["installation"]
+                .as_str()
+                .filter(|value| valid_installation(value)),
+        ) else {
+            return refuse();
+        };
+        let Some(control) = server
+            .peer_controls
+            .iter()
+            .find(|control| control.matches(principal, installation))
+        else {
+            return refuse();
+        };
+        return if control.revoke() {
+            json_response(200, body_json(json!({"revoked":true})))
+        } else {
+            error_response(409, "binding unavailable")
+        };
+    }
     let (Ok(session), Ok(run), Ok(call)) = (
         label(&body["session"]),
         label(&body["run"]),

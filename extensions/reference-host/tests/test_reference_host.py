@@ -131,6 +131,182 @@ class ReferenceHostTests(PeerCase):
         events = json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual(events["event"], "error")
 
+    def test_limits_fixture_offers_every_required_and_optional_capability(self):
+        fixture = host.load_fixture("limits")
+        binding = fixture["bindings"][0]
+        self.assertEqual(len(binding["capabilities"]), 15)
+        self.assertEqual(len(binding["optional"]), 32)
+        child, _, _, trace = self.start("limits", 0)
+        child.stdin.close()
+        self.assertEqual(child.wait(timeout=5), 0)
+        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        ready = next(event for event in events if event.get("event") == "ready")
+        self.assertEqual(set(ready["granted"]), set(binding["capabilities"]))
+        self.assertEqual(set(ready["supported"]), set(binding["capabilities"]))
+        self.assertTrue(any(event.get("event") == "complete" for event in events))
+
+    def test_limits_rejects_more_than_32_optional_capabilities(self):
+        fixture = host.load_fixture("limits")
+        binding = dict(fixture["bindings"][0])
+        binding["optional"] = list(binding["optional"]) + ["future-cap-33.v1"]
+        launch, trace = host.install_binding(self.root, fixture, binding, 1)
+        child = subprocess.run(
+            [launch["executable"]],
+            cwd="/",
+            env={},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(child.returncode, 1)
+        self.assertEqual(child.stdout, "")
+        events = [json.loads(line) for line in Path(trace).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(events[-1]["event"], "error")
+
+    def test_approval_timeout_withholds_reply_and_ignores_cancel(self):
+        child, _, _, trace = self.start("approval-timeout", 1)
+        request = {
+            "id": "decision-appr-1",
+            "tool": "host_write",
+            "action": "mutate",
+            "resources": ["scope-0123456789abcdef0123456789abcdef"],
+            "effects": ["write", "unknown"],
+            "preview": "tool host_write scope [path]",
+            "timeout_ms": 4999,
+        }
+        send(child, {
+            "v": 2,
+            "kind": "callback",
+            "id": 1,
+            "op": "approval.decision.v1",
+            "challenge": CHALLENGE,
+            "body": request,
+        })
+        send(child, {"v": 2, "kind": "cancel", "id": 1})
+        child.stdin.close()
+        self.assertEqual(child.stdout.read(), "")
+        self.assertEqual(child.wait(timeout=5), 0)
+        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        callback = next(event for event in events if event.get("event") == "callback")
+        self.assertEqual(callback.get("action"), "timeout")
+        self.assertEqual(callback.get("mode"), "timeout")
+        self.assertEqual(
+            [event.get("id") for event in events if event.get("event") == "cancel"],
+            [callback.get("id")],
+        )
+
+    def test_approval_malformed_reply_is_explicit(self):
+        child, _, _, trace = self.start("approval-malformed", 1)
+        request = {
+            "id": "decision-appr-2",
+            "tool": "host_write",
+            "action": "mutate",
+            "resources": ["scope-0123456789abcdef0123456789abcdef"],
+            "effects": ["write", "unknown"],
+            "preview": "tool host_write scope [path]",
+            "timeout_ms": 4999,
+        }
+        body = self.callback(child, 1, "approval.decision.v1", request)
+        self.assertEqual(body, {"id": "decision-appr-2", "decision": "allow", "extra": True})
+        child.stdin.close()
+        self.assertEqual(child.wait(timeout=5), 0)
+        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        callback = next(event for event in events if event.get("event") == "callback")
+        self.assertEqual(callback.get("action"), "malformed")
+        self.assertEqual(callback.get("mode"), "malformed")
+        self.assertFalse(any(event.get("event") == "cancel" for event in events))
+
+    def test_approval_disconnect_closes_without_a_result(self):
+        child, _, _, trace = self.start("approval-disconnect", 1)
+        send(child, {
+            "v": 2,
+            "kind": "callback",
+            "id": 1,
+            "op": "approval.decision.v1",
+            "challenge": CHALLENGE,
+            "body": {
+                "id": "decision-appr-3",
+                "tool": "host_write",
+                "action": "mutate",
+                "resources": ["scope-0123456789abcdef0123456789abcdef"],
+                "effects": ["write", "unknown"],
+                "preview": "tool host_write scope [path]",
+                "timeout_ms": 4999,
+            },
+        })
+        self.assertEqual(child.stdout.read(), "")
+        self.assertEqual(child.wait(timeout=5), 0)
+        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        callback = next(event for event in events if event.get("event") == "callback")
+        self.assertEqual(callback.get("action"), "disconnect")
+        self.assertEqual(callback.get("mode"), "disconnect")
+        self.assertEqual(
+            [event.get("id") for event in events if event.get("event") == "disconnect"],
+            [callback.get("id")],
+        )
+        self.assertFalse(any(event.get("event") == "cancel" for event in events))
+
+    def test_completed_sse_rejects_prompts_bad_frames_and_incomplete_runs(self):
+        def frame(seq, kind, terminal=False, detail=None):
+            event = {
+                "seq": seq,
+                "run": "r",
+                "kind": kind,
+                "terminal": terminal,
+                "detail": {} if detail is None else detail,
+            }
+            return ("id: %d\ndata: %s\n\n" % (seq, json.dumps(event))).encode("utf-8")
+
+        valid = frame(0, "run-started") + frame(1, "run-finished", True, {
+            "outcome": "completed",
+            "persistence": "Ephemeral",
+            "error": None,
+        })
+        self.assertEqual(len(host.completed_sse(valid, "valid", "r")), 2)
+        with self.assertRaises(host.HostError):
+            host.completed_sse(valid, "wrong-run", "other")
+        prompted = frame(0, "run-started") + frame(1, "approval-required") + frame(
+            2, "run-finished", True, {"outcome": "completed", "persistence": "Ephemeral", "error": None}
+        )
+        with self.assertRaises(host.HostError):
+            host.completed_sse(prompted, "prompted")
+        failed = frame(0, "run-finished", True, {
+            "outcome": "failed",
+            "persistence": "Ephemeral",
+            "error": {"message": "failed"},
+        })
+        with self.assertRaises(host.HostError):
+            host.completed_sse(failed, "failed")
+        with self.assertRaises(host.HostError):
+            host.completed_sse(frame(0, "run-started"), "incomplete")
+        with self.assertRaises(host.HostError):
+            host.completed_sse(b"id: 0\ndata: {}\n\n", "malformed")
+        with self.assertRaises(host.HostError):
+            host.completed_sse(frame(1, "run-finished", True, {
+                "outcome": "completed",
+                "persistence": "Ephemeral",
+                "error": None,
+            }), "gap")
+        with self.assertRaises(host.HostError):
+            host.completed_sse(frame(0, "run-started") + frame(0, "run-finished", True, {
+                "outcome": "completed",
+                "persistence": "Ephemeral",
+                "error": None,
+            }), "duplicate")
+
+    def test_trace_log_rejects_errors_and_malformed_records(self):
+        good = self.root / "good.jsonl"
+        good.write_text('{"event":"startup"}\n', encoding="utf-8")
+        self.assertEqual(len(host.TraceLog(good).events()), 1)
+        malformed = self.root / "malformed.jsonl"
+        malformed.write_text('{"event":\n', encoding="utf-8")
+        with self.assertRaises(host.HostError):
+            host.TraceLog(malformed).events()
+        errored = self.root / "errored.jsonl"
+        errored.write_text('{"event":"error","message":"failed"}\n', encoding="utf-8")
+        with self.assertRaises(host.HostError):
+            host.TraceLog(errored).events()
+
     def test_forbidden_environment_fails_before_handshake(self):
         fixture = host.load_fixture("runtime")
         binding = fixture["bindings"][1]

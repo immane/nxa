@@ -1,9 +1,10 @@
 # Task 26J.4 — independent reference host and deterministic fixtures
 
-**Status:** J.4 implementation and development verification on macOS arm64.
-This is not 26J acceptance, a signed candidate measurement or a 26K matrix
-result. J.5 still pins one signed candidate digest, runs the matrix against it
-and completes joint security review; 26J–M and `0.7.0` remain incomplete.
+**Status:** J.4 implementation and development verification on macOS arm64,
+plus the J.5 preparation fixtures recorded below. This is not 26J acceptance,
+a signed candidate measurement or a 26K matrix result. J.5 still pins one
+signed candidate digest, runs the matrix against it and completes joint
+security review; 26J–M and `0.7.0` remain incomplete.
 
 ## Delivered
 
@@ -62,16 +63,27 @@ On macOS arm64, 2027-01-01, against the development multicall built with
 
 ```sh
 python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v
-# 6 tests passed
+# 13 tests passed
 
 /usr/bin/python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -q
-# Python 3.9.6: 6 tests passed
+# Python 3.9.6: 13 tests passed
 
-python3 -B extensions/reference-host/host.py target/debug/nxa --transfer
-# PASS: runtime, tools, tracked-allow, tracked-deny, tracked-bad-ack, transfer
+python3 -B extensions/reference-host/host.py target/debug/nxa
+# PASS: limits, runtime, approval-allow-deny, tools, tracked-allow,
+# tracked-deny, tracked-bad-ack
 
-/usr/bin/python3 -B extensions/reference-host/host.py target/debug/nxa --transfer
+python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
+# PASS: adds approval-timeout, approval-malformed, approval-disconnect,
+# approval-revoked, composition-revoked, transfer
+
+/usr/bin/python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
 # Python 3.9.6: same scenarios PASS
+
+cargo fmt --all -- --check
+cargo test --release --locked --offline -p nxa-server --lib server::peer
+# 39 tests passed, including approval/transport revocation regression tests
+# (composition review revocation is covered by the external host scenario)
+cargo clippy --locked --offline -p nxa-server --all-targets -- -D warnings
 
 python3 -B scripts/check-runtime-peer.py target/debug/nxa --transfer
 # PASS through the compatibility entry point
@@ -83,10 +95,36 @@ python3 -B scripts/check-runtime-peer.py target/debug/nxa --digest 0000...0000
 `scripts/check-runtime-peer.py` now delegates to the reference host driver
 rather than carrying a second embedded peer implementation.
 
+## 26J.5 preparation fixtures
+
+The reference host gained the following deterministic coverage after adding
+the operator binding-revocation route to Core and rebuilding the development
+multicall from the current worktree:
+
+| Fixture / scenario | Observed in the development check |
+| --- | --- |
+| `limits` | A controller offers all 15 real controller capability IDs (including non-callable `run.lifecycle.v1`) as required and 32 unknown optional capabilities. The server accepts the offer, grants and supports only the 15 required IDs and stays running. This exercises the largest real controller offer against the 32 required and 32 optional bounds without combining roles or merging identities. Unit coverage also rejects 33 optional IDs before handshake. |
+| `approval-allow-deny` | Structured SSE parsing rejects `approval-required` prompts and checks the terminal `run-finished` outcome. The run requests two `host_write` calls: the first reports `Succeeded`/`KnownApplied` and matches backend plan/capture/apply with `conflict:false`; the second reports `Denied`/`NotStarted`/`HostObserved` and never reaches backend callbacks. The provider completes exactly three turns and the approval peer answers exactly two decisions. No local file is created. |
+| `approval-timeout` | The approval peer receives exactly one callback and withholds its reply; the same callback ID is paired with one cancellation frame. SSE reports one denied tool outcome and no prompt or retry; backend callbacks never run. |
+| `approval-malformed` | The approval peer sends one closed-shape violation (`extra` field), with no cancellation. SSE reports one denied tool outcome and no prompt or retry; backend callbacks never run. |
+| `approval-disconnect` | The approval peer closes once after receiving the callback without sending a result, recording the same callback ID. SSE reports one denied tool outcome and no prompt or retry; backend callbacks never run. |
+| `approval-revoked` (`--failures`) | The approval peer withholds its reply. The authenticated operator route rejects unauthenticated (401) and wrong-binding (403) requests, revokes the approval binding once (200) and rejects a repeat (409). The pending decision denies without a cancellation frame, the exact `event=peer.decision outcome=denied reason=provider-revoked` audit record appears, backend callbacks never run and no local file is created. A second run in the same session and a run in a new session each report a distinct `reason=not-delegated` record and deny `NotStarted`/`HostObserved` without prompts or backend execution. |
+| `composition-revoked` (`--failures`) | A run completes while `review.result.v1` is active. After authenticated operator revocation of the composition binding, a second run in the same session and a run in a new session both reach terminal `refused` without `approval-required`; the required review hook remains installed and the provider closes every turn exactly once. |
+
+The host driver exposes these approval faults through `--failures` and keeps
+the default scenario set fast. `limits` and `approval-allow-deny` are part of
+the default set. The driver parses SSE frames and traces strictly, requires
+every event to belong to the requested run, matches complete `peer.decision`
+denial records rather than arbitrary substrings, rejects prompt/error/retry/
+unexpected-callback traces, and has negative unit tests for malformed frames,
+wrong-run frames, prompts, incomplete runs and corrupt trace records. A wrong
+digest still fails before every launch; the signed candidate pin is not yet
+recorded.
+
 ## Limits and remaining work
 
-- No signed payload was pinned or rebuilt for J.4. The measured 26J.2 Full
-  digest/size and rejected Full strict size gate are unchanged; size
+- No signed payload was pinned or rebuilt for J.4/J.5 preparation. The measured
+  26J.2 Full digest/size and rejected Full strict size gate are unchanged; size
   optimization remains deferred.
 - The external storage fixture simulates private durable capture, revisions
   and compare-and-swap in the reference process. It is not production storage
@@ -94,9 +132,12 @@ rather than carrying a second embedded peer implementation.
 - The check ran on macOS arm64 with a debug build. Linux and Windows launch
   behavior, mounted DMG variants and feature-variant matrices remain for
   26J.5/26K/26L.
-- Many failure modes (timeouts, disconnect mid-dispatch, revocation, malformed
-  callback replies, stale/incompatible versions and feature variants) are
-  covered by the Rust unit/integration suites or separate 26L work, not by
-  this host fixture set. No 26K row is claimed complete.
+- Approval timeout, malformed reply, disconnect and operator-triggered
+  revocation while a call is pending are now exercised against the dedicated
+  process and audit log. This preparation introduced a Core operator route
+  (`POST /peer/operator/revoke`) and therefore requires new release artifacts
+  and measurements before any candidate pin. Other callback failure modes,
+  stale/incompatible versions and feature variants remain for 26L/26K. No 26K
+  row is claimed complete.
 - Task 27 manifest discovery, installation, upgrade/removal, production
   registry and package manager behavior are intentionally absent.
