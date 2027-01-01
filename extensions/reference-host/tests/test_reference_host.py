@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 import host  # noqa: E402
 import launcher  # noqa: E402
+import reference_host  # noqa: E402
 
 
 CONNECTION = "peer-0123456789abcdef0123456789abcdef"
@@ -609,6 +610,89 @@ class BundleLauncherTests(unittest.TestCase):
         })
         with self.assertRaises(launcher.BundleError):
             launcher.discover(path2)
+
+
+class ReferenceValidationTests(unittest.TestCase):
+    def test_provider_turn_assertions_and_failed_event_validation(self):
+        valid = reference_host.validate_provider_behavior({
+            "turns": [{
+                "pending_polls": 0,
+                "expect_request_contains": ["DURABLE_CTX"],
+                "forbid_request_contains": ["SHORT_LIVED_CTX"],
+                "expect_request_counts": {"assistant_denied_call": 3},
+                "expect_agent_contains": ["MEMORY_REVIEW_INSTRUCTION"],
+                "forbid_agent_contains": ["forbidden"],
+                "chunks": [{
+                    "done": True,
+                    "events": [{
+                        "type": "failed",
+                        "error": {
+                            "category": "rate-limited",
+                            "retry": "retry_after_backoff",
+                            "message": "upstream busy",
+                        },
+                    }],
+                }],
+            }],
+        })
+        self.assertEqual(
+            valid["turns"][0]["expect_request_contains"],
+            ["DURABLE_CTX"],
+        )
+        for error in [
+            {"category": "unknown", "retry": "do_not_retry", "message": "x"},
+            {"category": "rate-limited", "retry": "always", "message": "x"},
+            {"category": "rate-limited", "retry": "do_not_retry", "message": "x", "extra": True},
+        ]:
+            with self.assertRaises(reference_host.PeerError):
+                reference_host.validate_provider_behavior({
+                    "turns": [{
+                        "chunks": [{
+                            "done": True,
+                            "events": [{"type": "failed", "error": error}],
+                        }],
+                    }],
+                })
+        with self.assertRaises(reference_host.PeerError):
+            reference_host.validate_provider_behavior({
+                "turns": [{
+                    "chunks": [{
+                        "done": True,
+                        "events": [{
+                            "type": "turn_finished",
+                            "reason": "stop",
+                            "usage": dict(reference_host.DEFAULT_USAGE),
+                            "continuation": None,
+                        }],
+                    }],
+                    "unknown": True,
+                }],
+            })
+
+    def test_context_sequence_validation_and_combination_refusal(self):
+        capabilities = ["context.read.v1"]
+        good = reference_host.validate_composition_behavior({
+            "context_read_sequence": [
+                [{
+                    "kind": "memory", "key": "m1", "revision": 1,
+                    "content": "one", "priority": 1, "expires_in_ms": 100,
+                }],
+                [],
+            ],
+        }, capabilities)
+        self.assertEqual(len(good["context_read_sequence"]), 2)
+        with self.assertRaises(reference_host.PeerError):
+            reference_host.validate_composition_behavior({
+                "context_read": [],
+                "context_read_sequence": [[]],
+            }, capabilities)
+        with self.assertRaises(reference_host.PeerError):
+            reference_host.validate_composition_behavior({
+                "context_read_sequence": [[{
+                    "kind": "instructions", "key": "m1", "revision": 1,
+                    "content": "forged", "priority": 1, "expires_in_ms": 100,
+                }]],
+            }, capabilities)
 
 
 if __name__ == "__main__":

@@ -63,21 +63,27 @@ On macOS arm64, 2027-01-01, against the development multicall built with
 
 ```sh
 python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v
-# 17 tests passed, including trusted-bundle discovery and refusal cases
+# 19 tests passed, including trusted-bundle and fixture validation cases
 
 /usr/bin/python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -q
-# Python 3.9.6: 17 tests passed
+# Python 3.9.6: 19 tests passed
 
 python3 -B extensions/reference-host/host.py target/debug/nxa
-# PASS: limits, runtime, approval-allow-deny, tools, tracked-allow,
-# tracked-deny, tracked-bad-ack, bundled-host, no-peer
+# PASS: limits, runtime, memory-rag, auto-review, approval-allow-deny,
+# tools, dynamic-tool, provider-execution, tracked-allow, tracked-deny,
+# tracked-bad-ack, bundled-host, no-peer, external-profile,
+# built-in-parity, supervisor, multi-agent, plugin-v2, independent-client
 
 python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
 # PASS: adds approval-timeout, approval-malformed, approval-disconnect,
-# approval-revoked, composition-revoked, transfer (15 scenarios total)
+# approval-revoked, composition-revoked, transfer (25 scenarios total)
 
 /usr/bin/python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
-# Python 3.9.6: same 15 scenarios PASS
+# Python 3.9.6: same 25 scenarios PASS
+
+python3 -B extensions/reference-host/variants.py \
+  --minimal target/core-minimal/debug/nxa --full target/debug/nxa
+# PASS: separate debug digests and minimal/Full surface checks
 
 cargo fmt --all -- --check
 cargo test --release --locked --offline -p nxa-server --lib server::peer
@@ -120,8 +126,11 @@ documenting asynchronous child reaping, and exact audit-record matching) remain
 covered by the 39 release `server::peer` tests and the `--failures` scenarios.
 
 The host driver exposes these approval faults through `--failures` and keeps
-the default scenario set fast. `limits`, `approval-allow-deny`, `bundled-host`
-and `no-peer` are part of the default set. The driver parses SSE frames and traces strictly, requires
+the default scenario set fast. The default set also exercises the matrix
+preparation scenarios (`memory-rag`, `auto-review`, `dynamic-tool`,
+`provider-execution`, `external-profile`, `built-in-parity`, `supervisor`,
+`multi-agent`, `plugin-v2` and `independent-client`) documented in
+[the external matrix preparation](26j-external-matrix.md). The driver parses SSE frames and traces strictly, requires
 every event to belong to the requested run, matches complete `peer.decision`
 denial records rather than arbitrary substrings, rejects prompt/error/retry/
 unexpected-callback traces, and has negative unit tests for malformed frames,
@@ -150,4 +159,6 @@ recorded.
   host discovery, installation, upgrade/removal, a production registry or a
   package manager; those remain intentionally absent. Other callback failure
   modes, stale/incompatible versions and feature variants remain for 26L/26K.
-  No 26K row is claimed complete.
+  [External matrix preparation](26j-external-matrix.md) records the 26J.5B
+  scenarios on unsigned debug builds without certifying signed artifacts. No
+  26K row is claimed complete.

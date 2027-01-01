@@ -39,6 +39,20 @@ host.
   - `composition-revoked.json` — mandatory `review.result.v1` remains installed
     after composition-binding revocation; later runs in existing and new
     sessions refuse instead of completing.
+  - `memory-rag.json` — provider assertions over scoped context injection,
+    expiry, store-budget skipping and one-shot contribution/Skill loading.
+  - `review-suggest.json`, `review-deny.json` — positive Auto Review
+    suggestion/completion and required denial.
+  - `profile-external.json`, `profile-delegate.json` — external profile
+    model/tool narrowing, Skill and review instructions, read-only
+    write/exec/delegation denial and (reusing the same configured fixture)
+    Unrestricted scoped-session refusal.
+  - `supervisor.json` — multi-run observation alongside an operator client,
+    controlled cancellation, receipt/snapshot reconciliation.
+  - `tools-revoked.json` — operator revocation of a dynamic tool before a
+    pending second call.
+  - `provider-fail.json`, `provider-cancel.json`, `remote-cancel.json` —
+    external provider failure/cancellation and pending remote backend cleanup.
   - `transfer.json` — local Development `host_exec` foreground transfer fixture.
 - `launcher.py` — explicit optional bundle discovery. A bundle is a canonical
   absolute directory owned by the current user and not group/world writable,
@@ -58,9 +72,13 @@ host.
   HTTP routes (including binding revocation), parses SSE/traces strictly and
   checks server audit reasons. It never gives the reference peer an operator
   token.
+- `variants.py` — checks a Core/Server-minimal and a Full multicall binary:
+  separate digests, CLI, headless peer handshake, loopback API, explicit
+  disabled TUI/Web surfaces, Full embedded Web UI and the `app = ["web"]`
+  feature requirement. It accepts optional expected SHA-256 values.
 - `tests/test_reference_host.py` — standard-library unit tests that run the
-  installed role executable directly with a fake engine and reject untrusted
-  or partial bundles.
+  installed role executable directly with a fake engine, validate fixture
+  shapes and reject untrusted or partial bundles.
 
 ## Roles and determinism
 
@@ -76,14 +94,17 @@ The callback roles implement the shapes documented in the
 
 - **Controller** — asserts scoped dispositions, replay equality, conflict
   handling, receipt status, projected observation/history content, stale head
-  rejection, non-destructive rewind and replay, and an optional final
-  unnegotiated request that Core must reject. It publishes its completion trace
-  before that last probe because Core terminates the binding on rejection.
+  rejection, non-destructive rewind and replay, optional observation summaries
+  and a supervisor scenario (multiple runs, cancellation, receipt/snapshot
+  reconciliation), plus an optional final unnegotiated request that Core must
+  reject. It publishes its completion trace before that last probe because
+  Core terminates the binding on rejection.
 - **Composition** — profile constraints, bounded context read/contribute
-  items, trusted Skill instructions and review decisions, with independent
-  principal/installation/epoch binding checks.
+  items (including per-call sequences), trusted Skill instructions and review
+  decisions, with independent principal/installation/epoch binding checks.
 - **Provider** — deterministic stream IDs, incremental pull chunks, optional
-  pending polls, close acknowledgement and expected enabled-tool/profile checks.
+  pending polls, close acknowledgement, expected enabled-tool/profile checks,
+  per-turn request/agent content assertions and closed terminal failure events.
 - **Approval** — deterministic allow/deny sequences with optional expected tool
   and forbidden-body checks. A decision row may also select the `timeout`
   (withhold the reply and ignore cancellation), `malformed` (closed-shape
@@ -95,8 +116,9 @@ The callback roles implement the shapes documented in the
 
 All fixture behavior is fixed by the JSON files; no random decisions, network
 calls, workspace reads or environment-dependent behavior are used by the peer.
-The host driver uses a loopback HTTP mock provider only in the `runtime`
-scenario.
+The host driver uses loopback-only HTTP scripted providers for the runtime,
+memory/review/profile/parity, multi-agent, plugin and independent-client
+scenarios.
 
 ## Run
 
@@ -106,7 +128,12 @@ From the repository root, after building the multicall binary:
 python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v
 python3 -B extensions/reference-host/host.py target/debug/nxa
 python3 -B extensions/reference-host/host.py target/debug/nxa --failures --transfer
+python3 -B extensions/reference-host/variants.py \
+  --minimal target/core-minimal/debug/nxa --full target/debug/nxa
 ```
+
+The development row mapping and limits are in the
+[external matrix preparation](../../docs/tasks/evidence/26j-external-matrix.md).
 
 `--digest SHA256` checks the candidate payload on every launch; it is the hook
 for pinning the signed candidate in 26J.5. The default run includes
@@ -125,9 +152,10 @@ activates this host.
 
 ## Limitations
 
-This host covers the runtime adapters implemented through 26J.3 and the
-optional trusted-bundle test-launcher proof. It does not claim a signed
-candidate digest, DMG size, 26K matrix row, Task 27 manifest or installation
+This host covers the runtime adapters implemented through 26J.3, the optional
+trusted-bundle test-launcher proof and the 26J.5B deterministic matrix
+preparation fixtures. It does not claim a signed candidate digest, release
+variant measurement, DMG size, 26K matrix row, Task 27 manifest or installation
 lifecycle, Linux/Windows launch verification, or a production durable backend.
 The bundled-host layout here is a disposable test fixture, not a production
 package manager or auto-discovery feature. The external backend fixture

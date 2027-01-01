@@ -67,17 +67,23 @@ the independent-host unit tests
 `python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v`,
 and the fixture driver `python3 -B extensions/reference-host/host.py target/debug/nxa`
 after building the multicall. The driver uses disposable projects, copy-only
-role executables, deterministic JSON fixtures, a loopback mock and simulated
-storage in the reference backend process. Its default run includes the optional
-trusted-bundle launcher proof (`bundled-host`) and independent no-host Core
-startup and run (`no-peer`); the launcher reads only an explicit canonical
-trusted bundle directory and never searches the workspace, `PATH` or
-environment; path validation assumes stable ancestor directories (descriptor-
-relative traversal is left for production reuse). `--digest SHA256` verifies
-the candidate before each launch; 26J.5
+role executables, deterministic JSON fixtures, loopback mock providers and
+simulated storage in the reference backend process. Its default run includes
+the optional trusted-bundle launcher proof (`bundled-host`), independent
+no-host Core startup (`no-peer`) and matrix preparation scenarios for context,
+review, profiles, supervisor, multi-agent, dynamic tools, provider/remote
+cancellation, plugin v2 and an independent HTTP client; the launcher reads
+only an explicit canonical trusted bundle directory and never searches the
+workspace, `PATH` or environment; path validation assumes stable ancestor
+directories (descriptor-relative traversal is left for production reuse).
+`--digest SHA256` verifies the candidate before each launch; 26J.5
 uses it for the signed candidate pin. Append `--failures` to add fail-closed
 approval timeout, malformed-reply, disconnect and authenticated
-operator-revocation scenarios.
+operator-revocation scenarios. To check two feature variants, build the
+minimal and Full multicalls and run
+`python3 -B extensions/reference-host/variants.py --minimal PATH --full PATH`.
+The development evidence and row mapping are in
+[tasks/evidence/26j-external-matrix.md](tasks/evidence/26j-external-matrix.md).
 `python3 -B scripts/check-runtime-peer.py` is a
 compatibility entry point for the same driver. On macOS, build with
 `cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`

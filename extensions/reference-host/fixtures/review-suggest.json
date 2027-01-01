@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "name": "review-suggest",
+  "provider": "mock",
+  "model": "m",
+  "forbid_env": [
+    "TEST_OPERATOR",
+    "TEST_PROVIDER"
+  ],
+  "bindings": [
+    {
+      "role": "composition",
+      "principal": "review-suggest-peer",
+      "installation": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "epoch": 21,
+      "capabilities": [
+        "review.result.v1"
+      ],
+      "behavior": {
+        "reviews": [
+          {
+            "action": "suggest",
+            "text": "REVIEW_SUGGESTION validate the result"
+          },
+          {
+            "action": "continue"
+          }
+        ]
+      },
+      "forbid_body": [
+        "private answer",
+        "review request"
+      ]
+    }
+  ]
+}

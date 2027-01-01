@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "name": "profile-delegate",
+  "provider": "mock",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "controller",
+      "principal": "profile-delegate-controller",
+      "installation": "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+      "epoch": 35,
+      "capabilities": [
+        "session.create.v1", "session.inspect.v1", "session.list.v1",
+        "run.submit.v1", "run.observe.v1", "run.lifecycle.v1",
+        "run.snapshot.v1", "receipt.read.v1"
+      ],
+      "behavior": {
+        "scenario": "control",
+        "provider": "mock",
+        "model": "m",
+        "input": "profile delegate request",
+        "profile": "review",
+        "expect_empty_list": true,
+        "expect_tool_finished": 1,
+        "expect_no_approval_prompt": true,
+        "expect_terminal": "completed"
+      }
+    },
+    {
+      "role": "composition",
+      "principal": "profile-delegate-advisor",
+      "installation": "b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6",
+      "epoch": 36,
+      "capabilities": ["profile.constraints.v1", "review.result.v1"],
+      "behavior": {
+        "profile": {
+          "read_only": true,
+          "delegate": false,
+          "tools": ["host_read", "delegate_start"],
+          "model": "m"
+        },
+        "reviews": [{"action": "continue"}]
+      }
+    }
+  ]
+}

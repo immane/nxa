@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "name": "provider-cancel",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "provider",
+      "principal": "cancelled-provider",
+      "installation": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+      "epoch": 62,
+      "capabilities": ["provider.stream.v1"],
+      "ports": {"provider": {"id": "broker", "model": "m"}},
+      "behavior": {
+        "turns": [
+          {
+            "pending_polls": 64,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {"type": "text_delta", "item_key": "answer", "text": "late answer"},
+                {
+                  "type": "turn_finished", "reason": "stop",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          }
+        ]
+      }
+    }
+  ]
+}

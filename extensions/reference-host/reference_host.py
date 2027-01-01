@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 V = 2
 LIMIT = 1_048_576
@@ -59,7 +60,7 @@ ROLE_CAPABILITIES = {
     "tools": TOOL_CAPABILITIES,
 }
 CONTEXT_ITEMS = 16
-CONTEXT_BYTES = 16 * 1024
+CONTEXT_BYTES = CONTEXT_ITEMS * 16 * 1024
 CONTEXT_TOKENS = 6_000
 MAX_TTL_MS = 600_000
 DEFAULT_SKILL_TTL_MS = 300_000
@@ -265,9 +266,61 @@ def validate_context_items(value, label):
     return value
 
 
+def validate_context_sequence(value, label):
+    if not isinstance(value, list) or not (1 <= len(value) <= 32):
+        fail(label + " is invalid")
+    for index, items in enumerate(value):
+        validate_context_items(items, "%s[%d]" % (label, index))
+    return value
+
+
 def validate_controller_behavior(behavior, capabilities, expected):
     if behavior.get("scenario") == "negotiate":
         object_keys(behavior, ["scenario"], ["scenario"], "controller behavior")
+        return behavior
+    if behavior.get("scenario") == "supervisor":
+        object_keys(
+            behavior,
+            ["scenario", "provider", "model", "runs"],
+            [
+                "scenario",
+                "provider",
+                "model",
+                "runs",
+                "profile",
+                "forbidden_text",
+                "cancel_delay_ms",
+                "expect_empty_list",
+            ],
+            "controller behavior",
+        )
+        text_value(behavior["provider"], "behavior provider", 64)
+        text_value(behavior["model"], "behavior model", 64)
+        if "profile" in behavior:
+            label_value(behavior["profile"], "behavior profile", 128)
+        if "forbidden_text" in behavior:
+            string_list(behavior["forbidden_text"], "forbidden_text", True, 64)
+        if "cancel_delay_ms" in behavior:
+            int_value(behavior["cancel_delay_ms"], 0, 5000, "cancel_delay_ms")
+        runs = behavior["runs"]
+        if not isinstance(runs, list) or not (2 <= len(runs) <= 4):
+            fail("supervisor runs are invalid")
+        for item in runs:
+            text_value(item, "supervisor run input", 65_536, True)
+        required = {
+            "session.create.v1",
+            "session.inspect.v1",
+            "run.submit.v1",
+            "run.observe.v1",
+            "run.lifecycle.v1",
+            "run.snapshot.v1",
+            "run.cancel.v1",
+            "receipt.read.v1",
+        }
+        if not required.issubset(capabilities):
+            fail("supervisor requires create, observe, snapshot, cancel and receipt")
+        if "model" in expected and expected["model"] != behavior["model"]:
+            fail("controller model does not match its binding")
         return behavior
     object_keys(
         behavior,
@@ -283,6 +336,10 @@ def validate_controller_behavior(behavior, capabilities, expected):
             "expect_empty_list",
             "probe_unnegotiated",
             "close_source",
+            "expect_tool_finished",
+            "expect_no_approval_prompt",
+            "expect_terminal",
+            "expect_create_refused",
         ],
         "controller behavior",
     )
@@ -303,6 +360,23 @@ def validate_controller_behavior(behavior, capabilities, expected):
         bool_value(behavior["probe_unnegotiated"], "probe_unnegotiated")
     if "close_source" in behavior:
         bool_value(behavior["close_source"], "close_source")
+    if "expect_tool_finished" in behavior:
+        int_value(behavior["expect_tool_finished"], 0, 32, "expect_tool_finished")
+    if "expect_no_approval_prompt" in behavior:
+        bool_value(behavior["expect_no_approval_prompt"], "expect_no_approval_prompt")
+    if "expect_create_refused" in behavior:
+        bool_value(behavior["expect_create_refused"], "expect_create_refused")
+    if "expect_terminal" in behavior:
+        if behavior["expect_terminal"] not in (
+            "completed",
+            "failed",
+            "refused",
+            "cancelled",
+            "limit-reached",
+        ):
+            fail("expect_terminal is invalid")
+    if behavior.get("expect_create_refused") and "session.create.v1" not in capabilities:
+        fail("expect_create_refused requires session.create.v1")
     if behavior.get("probe_unnegotiated") and "run.cancel.v1" in capabilities:
         fail("probe operation must not be granted")
     if "run.submit.v1" in capabilities:
@@ -331,7 +405,15 @@ def validate_composition_behavior(behavior, capabilities):
     object_keys(
         behavior,
         [],
-        ["profile", "context_read", "context_contribute", "skill", "reviews"],
+        [
+            "profile",
+            "context_read",
+            "context_read_sequence",
+            "context_contribute",
+            "context_contribute_sequence",
+            "skill",
+            "reviews",
+        ],
         "composition behavior",
     )
     if "profile" in behavior:
@@ -347,14 +429,28 @@ def validate_composition_behavior(behavior, capabilities):
             text_value(tool, "profile tool", 128)
         if "model" in profile and profile["model"] is not None:
             text_value(profile["model"], "profile model", 128)
+    if "context_read" in behavior and "context_read_sequence" in behavior:
+        fail("context_read cannot combine with a sequence")
+    if "context_contribute" in behavior and "context_contribute_sequence" in behavior:
+        fail("context_contribute cannot combine with a sequence")
     if "context_read" in behavior:
         if "context.read.v1" not in capabilities:
             fail("context_read requires context.read.v1")
         validate_context_items(behavior["context_read"], "context_read")
+    if "context_read_sequence" in behavior:
+        if "context.read.v1" not in capabilities:
+            fail("context_read_sequence requires context.read.v1")
+        validate_context_sequence(behavior["context_read_sequence"], "context_read_sequence")
     if "context_contribute" in behavior:
         if "context.contribute.v1" not in capabilities:
             fail("context_contribute requires context.contribute.v1")
         validate_context_items(behavior["context_contribute"], "context_contribute")
+    if "context_contribute_sequence" in behavior:
+        if "context.contribute.v1" not in capabilities:
+            fail("context_contribute_sequence requires context.contribute.v1")
+        validate_context_sequence(
+            behavior["context_contribute_sequence"], "context_contribute_sequence"
+        )
     if "skill" in behavior:
         if "skill.contribute.v1" not in capabilities:
             fail("skill requires skill.contribute.v1")
@@ -452,8 +548,28 @@ def validate_event(event, label):
             fail(label + " continuation is invalid")
     elif kind == "failed":
         object_keys(event, ["type", "error"], ["type", "error"], label)
-        if not isinstance(event["error"], dict):
-            fail(label + " error is invalid")
+        error = event["error"]
+        object_keys(error, ["category", "retry", "message"], ["category", "retry", "message"], label + " error")
+        if error["category"] not in (
+            "invalid-input",
+            "unsupported-capability",
+            "authentication",
+            "permission-denied",
+            "rate-limited",
+            "protocol",
+            "timeout",
+            "cancelled",
+            "resource-limit",
+            "unavailable",
+            "tool-failure",
+            "storage-failure",
+            "uncertain-outcome",
+            "internal",
+        ):
+            fail(label + " error category is invalid")
+        if error["retry"] not in ("do_not_retry", "retry_after_backoff", "safe_to_retry"):
+            fail(label + " error retry is invalid")
+        text_value(error["message"], label + " error message", 1024, True)
     else:
         fail(label + " event type is invalid")
     return event
@@ -509,8 +625,39 @@ def validate_provider_behavior(behavior):
         fail("provider turns are invalid")
     normalized = []
     for turn in turns:
-        object_keys(turn, ["chunks"], ["pending_polls", "chunks"], "provider turn")
+        object_keys(
+            turn,
+            ["chunks"],
+            [
+                "pending_polls",
+                "chunks",
+                "expect_request_contains",
+                "forbid_request_contains",
+                "expect_request_counts",
+                "expect_agent_contains",
+                "forbid_agent_contains",
+            ],
+            "provider turn",
+        )
         pending = int_value(turn.get("pending_polls", 0), 0, 64, "pending_polls")
+        normalized_turn = {"pending_polls": pending}
+        for name in (
+            "expect_request_contains",
+            "forbid_request_contains",
+            "expect_agent_contains",
+            "forbid_agent_contains",
+        ):
+            if name in turn:
+                normalized_turn[name] = string_list(turn[name], name, True, 16)
+        if "expect_request_counts" in turn:
+            counts = turn["expect_request_counts"]
+            if not isinstance(counts, dict) or not (1 <= len(counts) <= 8):
+                fail("expect_request_counts is invalid")
+            normalized_counts = {}
+            for token, count in counts.items():
+                text_value(token, "expect_request_counts token", 2048)
+                normalized_counts[token] = int_value(count, 0, 64, "expect_request_counts count")
+            normalized_turn["expect_request_counts"] = normalized_counts
         chunks = turn["chunks"]
         if not isinstance(chunks, list) or not chunks or len(chunks) > 64:
             fail("provider chunks are invalid")
@@ -531,7 +678,8 @@ def validate_provider_behavior(behavior):
         final_events = normalized_chunks[-1]["events"]
         if not final_events or final_events[-1]["type"] not in ("turn_finished", "failed"):
             fail("provider turn must end with a terminal event")
-        normalized.append({"pending_polls": pending, "chunks": normalized_chunks})
+        normalized_turn["chunks"] = normalized_chunks
+        normalized.append(normalized_turn)
     return {
         "turns": normalized,
         "expect_enabled_tools_exact": behavior.get("expect_enabled_tools_exact"),
@@ -887,6 +1035,53 @@ class Controller:
         self.capabilities = set(config["capabilities"])
         self.sequence = 0
         self.saved = {}
+        self.approval_required = 0
+        self.tool_finished = 0
+        self.terminal_outcome = None
+        self.observed_kinds = {}
+
+    def note_observation(self, response):
+        if response.get("state") != "event" or not isinstance(response.get("event"), dict):
+            return
+        event = response["event"]
+        kind = event.get("kind")
+        if isinstance(kind, str):
+            self.observed_kinds[kind] = self.observed_kinds.get(kind, 0) + 1
+        if kind == "approval.required":
+            self.approval_required += 1
+        elif kind == "tool.finished":
+            self.tool_finished += 1
+        elif kind == "run.finished" and isinstance(event.get("detail"), dict):
+            outcome = event["detail"].get("outcome")
+            if isinstance(outcome, str):
+                self.terminal_outcome = outcome
+
+    def observe_to_terminal(self, session, run, tag):
+        terminal = False
+        for _ in range(64):
+            event = self.call(
+                "run.observe",
+                {"session": session, "run": run},
+                200,
+                tag,
+            )
+            self.note_observation(event)
+            self.forbidden(event, "observations")
+            if event.get("state") == "event" and isinstance(event.get("event"), dict):
+                if event["event"].get("terminal") is True:
+                    terminal = True
+                    break
+        if not terminal:
+            fail("run did not reach a terminal observation")
+
+    def emit_observation_summary(self):
+        self.trace.emit(
+            event="observations",
+            approval_required=self.approval_required,
+            tool_finished=self.tool_finished,
+            terminal=self.terminal_outcome,
+            kinds=sorted(self.observed_kinds),
+        )
 
     def has(self, capability):
         return capability in self.capabilities
@@ -928,7 +1123,11 @@ class Controller:
                 fail("projected response disclosed forbidden " + label)
 
     def run(self):
-        if self.behavior.get("scenario") == "negotiate":
+        scenario = self.behavior.get("scenario", "control")
+        if scenario == "negotiate":
+            return
+        if scenario == "supervisor":
+            self.run_supervisor()
             return
         b = self.behavior
         provider = b["provider"]
@@ -943,6 +1142,15 @@ class Controller:
             listing = self.call("session.list", {}, 200, "list")
             if b.get("expect_empty_list", True) and listing != {"sessions": []}:
                 fail("expected an empty session list")
+
+        if b.get("expect_create_refused"):
+            self.call(
+                "session.create",
+                {"operation_id": "create", "args": {"provider": provider, "model": model}},
+                (400, 403),
+                "create-refused",
+            )
+            return
 
         if self.has("session.create.v1"):
             args = {"provider": provider, "model": model}
@@ -1032,23 +1240,21 @@ class Controller:
                 if receipt.get("status") != 201:
                     fail("submit receipt status mismatch")
             if self.has("run.observe.v1"):
-                terminal = False
-                for _ in range(64):
-                    event = self.call(
-                        "run.observe",
-                        {"session": session, "run": run},
-                        200,
-                        "observe",
-                    )
-                    self.forbidden(event, "observations")
-                    if event.get("state") == "event" and isinstance(event.get("event"), dict):
-                        if event["event"].get("terminal") is True:
-                            terminal = True
-                            break
-                if not terminal:
-                    fail("run did not reach a terminal observation")
+                self.observe_to_terminal(session, run, "observe")
             if self.has("run.snapshot.v1"):
                 self.call("run.snapshot", {"session": session, "run": run}, 200, "snapshot")
+            if (
+                "expect_tool_finished" in b
+                or "expect_no_approval_prompt" in b
+                or "expect_terminal" in b
+            ):
+                if "expect_tool_finished" in b and self.tool_finished != b["expect_tool_finished"]:
+                    fail("observed tool-finished count mismatch")
+                if b.get("expect_no_approval_prompt") and self.approval_required != 0:
+                    fail("unexpected approval prompt")
+                if "expect_terminal" in b and self.terminal_outcome != b["expect_terminal"]:
+                    fail("observed terminal outcome mismatch")
+                self.emit_observation_summary()
 
         page = None
         if self.has("session.history.v1"):
@@ -1122,6 +1328,119 @@ class Controller:
             if self.call("session.close", closing, 200, "close-replay") != closed:
                 fail("close replay changed its disposition")
 
+    def run_supervisor(self):
+        b = self.behavior
+        provider = b["provider"]
+        model = b["model"]
+        profile = b.get("profile")
+        runs = b["runs"]
+        if self.has("session.list.v1"):
+            listing = self.call("session.list", {}, 200, "list")
+            if b.get("expect_empty_list", True) and listing != {"sessions": []}:
+                fail("expected an empty session list")
+        created = self.call(
+            "session.create",
+            {"operation_id": "supervisor-create", "args": {"provider": provider, "model": model}},
+            201,
+            "create",
+        )
+        session = text_value(created.get("session"), "created session", 128)
+        self.trace.emit(event="session", session=session)
+        total = len(runs)
+        for index, input_text in enumerate(runs, 1):
+            submit_args = {"input": input_text}
+            if profile is not None:
+                submit_args["profile"] = profile
+            accepted = self.call(
+                "run.submit",
+                {
+                    "session": session,
+                    "operation_id": "run-%d" % index,
+                    "args": submit_args,
+                },
+                201,
+                "submit-%d" % index,
+            )
+            run = text_value(accepted.get("run"), "submitted run", 128)
+            self.trace.emit(event="run", session=session, run=run, index=index)
+            if index < total:
+                self.observe_to_terminal(session, run, "observe-%d" % index)
+                if self.terminal_outcome != "completed":
+                    fail("supervisor run did not complete")
+                snapshot = self.call(
+                    "run.snapshot",
+                    {"session": session, "run": run},
+                    200,
+                    "snapshot-%d" % index,
+                )
+                if (
+                    snapshot.get("run") != run
+                    or snapshot.get("lifecycle") != "finalized"
+                    or snapshot.get("outcome") != "completed"
+                ):
+                    fail("supervisor completed snapshot mismatch")
+                self.trace.emit(event="run_result", index=index, outcome=self.terminal_outcome)
+                continue
+            self.terminal_outcome = None
+            started = False
+            for _ in range(64):
+                event = self.call(
+                    "run.observe",
+                    {"session": session, "run": run},
+                    200,
+                    "observe-slow",
+                )
+                self.note_observation(event)
+                self.forbidden(event, "observations")
+                if event.get("state") == "event" and isinstance(event.get("event"), dict):
+                    kind = event["event"].get("kind")
+                    if kind == "model.started":
+                        started = True
+                        break
+                    if event["event"].get("terminal") is True:
+                        fail("slow run terminated before supervision cancel")
+            if not started:
+                fail("slow run did not expose model start")
+            delay = b.get("cancel_delay_ms", 0)
+            if delay:
+                time.sleep(delay / 1000.0)
+            self.trace.emit(event="cancel_requested", session=session, run=run)
+            self.call(
+                "run.cancel",
+                {"session": session, "run": run, "operation_id": "cancel-slow"},
+                200,
+                "cancel",
+            )
+            receipt = self.call(
+                "receipt.read",
+                {
+                    "session": session,
+                    "generation": self.ready["epoch"],
+                    "operation_id": "cancel-slow",
+                },
+                200,
+                "cancel-receipt",
+            )
+            if receipt.get("status") != 200:
+                fail("cancel receipt status mismatch")
+            self.observe_to_terminal(session, run, "observe-cancel")
+            if self.terminal_outcome != "cancelled":
+                fail("slow run did not cancel")
+            snapshot = self.call(
+                "run.snapshot",
+                {"session": session, "run": run},
+                200,
+                "snapshot-slow",
+            )
+            if (
+                snapshot.get("run") != run
+                or snapshot.get("lifecycle") != "finalized"
+                or snapshot.get("outcome") != "cancelled"
+            ):
+                fail("supervisor cancelled snapshot mismatch")
+            self.trace.emit(event="run_result", index=index, outcome=self.terminal_outcome)
+            self.emit_observation_summary()
+
     def send_probe(self):
         self.sequence += 1
         send_frame(
@@ -1161,6 +1480,8 @@ class Composition:
         self.behavior = config["behavior"]
         self.trace = trace
         self.review_index = 0
+        self.read_index = 0
+        self.contribute_index = 0
 
     def common(self, frame):
         body = frame["body"]
@@ -1262,7 +1583,16 @@ class Composition:
             if budget["items"] < 1 or budget["bytes"] < 1 or budget["tokens"] < 1:
                 fail("context budget is invalid")
             key = "context_read" if op == "context.read.v1" else "context_contribute"
-            items = self.behavior.get(key, [])
+            sequence = self.behavior.get(key + "_sequence")
+            if sequence is not None:
+                index = self.read_index if key == "context_read" else self.contribute_index
+                if key == "context_read":
+                    self.read_index += 1
+                else:
+                    self.contribute_index += 1
+                items = sequence[min(index, len(sequence) - 1)]
+            else:
+                items = self.behavior.get(key, [])
             self.trace.emit(event="callback", op=op, action=key, items=len(items))
             return {"v": 1, "op": op, "items": [dict(item) for item in items]}
         if op == "skill.contribute.v1":
@@ -1335,7 +1665,23 @@ class Composition:
                 "review callback",
             )
             review = body["review"]
-            if not isinstance(review, dict) or review.get("kind") not in ("turn", "task"):
+            if not isinstance(review, dict):
+                fail("review request is invalid")
+            if review.get("kind") == "turn":
+                object_keys(review, ["kind", "requests_tools"], ["kind", "requests_tools"], "turn review request")
+                if review["requests_tools"] is not False:
+                    fail("turn review request must not request tools")
+            elif review.get("kind") == "task":
+                object_keys(review, ["kind", "outcome"], ["kind", "outcome"], "task review request")
+                if review["outcome"] not in (
+                    "completed",
+                    "refused",
+                    "failed",
+                    "cancelled",
+                    "limit_reached",
+                ):
+                    fail("task review outcome is invalid")
+            else:
                 fail("review request is invalid")
             reviews = self.behavior.get("reviews", [{"action": "continue"}])
             choice = reviews[min(self.review_index, len(reviews) - 1)]
@@ -1395,6 +1741,27 @@ class Provider:
                 else min(self.opens - 1, len(turns) - 1)
             )
             turn = turns[index]
+            serialized = json.dumps(request, ensure_ascii=False, sort_keys=True)
+            instructions = request.get("instructions")
+            agent = instructions.get("agent") if isinstance(instructions, dict) else None
+            for token in turn.get("expect_request_contains", []):
+                if token not in serialized:
+                    fail("provider request is missing expected content")
+            for token in turn.get("forbid_request_contains", []):
+                if token in serialized:
+                    fail("provider request contained forbidden content")
+            for token, count in turn.get("expect_request_counts", {}).items():
+                if serialized.count(token) != count:
+                    fail("provider request content count mismatch")
+            if turn.get("expect_agent_contains") or turn.get("forbid_agent_contains"):
+                if not isinstance(agent, str):
+                    fail("provider request agent instructions are invalid")
+                for token in turn.get("expect_agent_contains", []):
+                    if token not in agent:
+                        fail("provider agent instructions are missing expected content")
+                for token in turn.get("forbid_agent_contains", []):
+                    if token in agent:
+                        fail("provider agent instructions contained forbidden content")
             stream = "stream-%d" % self.opens
             chunks = []
             for chunk in turn["chunks"]:

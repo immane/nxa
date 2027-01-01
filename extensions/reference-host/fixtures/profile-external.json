@@ -1,0 +1,194 @@
+{
+  "v": 1,
+  "name": "profile-external",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": [
+    "TEST_OPERATOR",
+    "TEST_PROVIDER"
+  ],
+  "bindings": [
+    {
+      "role": "controller",
+      "principal": "profile-controller",
+      "installation": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "epoch": 31,
+      "capabilities": [
+        "session.create.v1",
+        "session.inspect.v1",
+        "session.list.v1",
+        "run.submit.v1",
+        "run.observe.v1",
+        "run.lifecycle.v1",
+        "run.snapshot.v1",
+        "receipt.read.v1"
+      ],
+      "behavior": {
+        "scenario": "control",
+        "provider": "broker",
+        "model": "m",
+        "input": "profile request",
+        "profile": "review",
+        "expect_empty_list": true,
+        "expect_tool_finished": 4,
+        "expect_no_approval_prompt": true,
+        "expect_terminal": "completed"
+      }
+    },
+    {
+      "role": "composition",
+      "principal": "profile-advisor",
+      "installation": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "epoch": 32,
+      "capabilities": [
+        "profile.constraints.v1",
+        "skill.contribute.v1",
+        "review.result.v1"
+      ],
+      "behavior": {
+        "profile": {
+          "read_only": true,
+          "delegate": false,
+          "tools": [
+            "host_read",
+            "delegate_start"
+          ],
+          "model": "m"
+        },
+        "skill": {
+          "instructions": "PROFILE_REVIEW_INSTRUCTION",
+          "skill": {
+            "id": "user:profile",
+            "body": "PROFILE_SKILL_BODY"
+          },
+          "expires_in_ms": 300000
+        },
+        "reviews": [
+          {
+            "action": "continue"
+          }
+        ]
+      }
+    },
+    {
+      "role": "provider",
+      "principal": "profile-provider",
+      "installation": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+      "epoch": 33,
+      "capabilities": [
+        "provider.stream.v1"
+      ],
+      "ports": {
+        "provider": {
+          "id": "broker",
+          "model": "m"
+        }
+      },
+      "behavior": {
+        "expect_profile": "review",
+        "expect_enabled_tools_exact": [
+          "host_read"
+        ],
+        "turns": [
+          {
+            "pending_polls": 0,
+            "chunks": [
+              {
+                "done": true,
+                "events": [
+                  {
+                    "type": "tool_call_ready",
+                    "item_key": "read",
+                    "provider_ref": "ref-read",
+                    "tool_name": "host_read",
+                    "arguments_json": "{\"path\":\"seed.txt\"}"
+                  },
+                  {
+                    "type": "tool_call_ready",
+                    "item_key": "write",
+                    "provider_ref": "ref-write",
+                    "tool_name": "host_write",
+                    "arguments_json": "{\"path\":\"written.txt\",\"content\":\"PROFILE_WRITE_MARKER\"}"
+                  },
+                  {
+                    "type": "tool_call_ready",
+                    "item_key": "exec",
+                    "provider_ref": "ref-exec",
+                    "tool_name": "host_exec",
+                    "arguments_json": "{\"argv\":[\"/bin/sh\",\"-c\",\"echo PROFILE_EXEC_MARKER > exec-marker\"]}"
+                  },
+                  {
+                    "type": "tool_call_ready",
+                    "item_key": "delegate",
+                    "provider_ref": "ref-delegate",
+                    "tool_name": "delegate_start",
+                    "arguments_json": "{\"role\":\"explore\",\"task\":\"PROFILE_DELEGATE_TASK\",\"delivery\":\"await\"}"
+                  },
+                  {
+                    "type": "turn_finished",
+                    "reason": "tool_calls",
+                    "usage": {
+                      "input_tokens": 2,
+                      "output_tokens": 3,
+                      "cache_read_input_tokens": null,
+                      "cache_write_input_tokens": null,
+                      "finality": "final"
+                    },
+                    "continuation": null
+                  }
+                ]
+              }
+            ],
+            "expect_agent_contains": [
+              "PROFILE_REVIEW_INSTRUCTION",
+              "PROFILE_SKILL_BODY",
+              "user:profile"
+            ]
+          },
+          {
+            "pending_polls": 0,
+            "chunks": [
+              {
+                "done": true,
+                "events": [
+                  {
+                    "type": "text_delta",
+                    "item_key": "answer",
+                    "text": "profile done"
+                  },
+                  {
+                    "type": "turn_finished",
+                    "reason": "stop",
+                    "usage": {
+                      "input_tokens": 2,
+                      "output_tokens": 3,
+                      "cache_read_input_tokens": null,
+                      "cache_write_input_tokens": null,
+                      "finality": "final"
+                    },
+                    "continuation": null
+                  }
+                ]
+              }
+            ],
+            "expect_request_contains": [
+              "seed-content",
+              "assistant_denied_call",
+              "host_write",
+              "host_exec",
+              "delegate_start"
+            ],
+            "expect_agent_contains": [
+              "PROFILE_REVIEW_INSTRUCTION",
+              "PROFILE_SKILL_BODY"
+            ],
+            "expect_request_counts": {
+              "assistant_denied_call": 3,
+              "seed-content": 1
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
