@@ -3877,7 +3877,7 @@ impl Server {
             _ => return error_response(400, "task reasoning effort is invalid"),
         };
         let mut config = self.config.lock().expect("config lockable");
-        let result = self.apply_config_edit(&mut config, |next| -> Result<(), ConfigError> {
+        let result = self.apply_config_edit(&mut config, &|next| -> Result<(), ConfigError> {
             next.set_task_reasoning_effort(effort);
             Ok(())
         });
@@ -4690,15 +4690,14 @@ impl Server {
             return error_response(503, "server authentication is not configured");
         }
         let mut config = self.config.lock().expect("config lockable");
-        let existing = match self.apply_config_edit(
-            &mut config,
-            |fresh| -> Result<Option<ProviderProfile>, ConfigError> {
-                let existing = fresh.provider(id).cloned();
-                fresh.remove_provider(id)?;
-                Ok(existing)
-            },
-        ) {
-            Ok(existing) => existing,
+        let stored = match self.apply_config_edit(&mut config, &|fresh| {
+            let stored = matches!(
+                fresh.provider(id).map(|profile| &profile.credential),
+                Some(CredentialRef::Stored { provider }) if provider == id
+            );
+            fresh.remove_provider(id).map(|()| stored)
+        }) {
+            Ok(stored) => stored,
             Err(UpdateError::Edit(error)) => {
                 let status = match error.message() {
                     "provider is still referenced by a model" => 409,
@@ -4715,8 +4714,7 @@ impl Server {
         if self.windows_config.is_some() {
             return json_response(200, body_json(summary(&config)));
         }
-        if let Some(existing) = &existing
-            && matches!(&existing.credential, CredentialRef::Stored { provider } if provider == id)
+        if stored
             && let Some(path) = self.credentials_path()
             && remove_stored_credential_at(&path, id).is_err()
         {
@@ -4740,7 +4738,7 @@ impl Server {
             return error_response(400, "model id is invalid");
         }
         let mut config = self.config.lock().expect("config lockable");
-        let result = self.apply_config_edit(&mut config, |fresh| -> Result<String, &'static str> {
+        let result = self.apply_config_edit(&mut config, &|fresh| {
             let id = match requested {
                 Some(id) => id.to_owned(),
                 None => {
@@ -4843,7 +4841,7 @@ impl Server {
             return error_response(503, "server authentication is not configured");
         }
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |fresh| fresh.remove_model_and_references(id)) {
+        match self.apply_config_edit(&mut config, &|fresh| fresh.remove_model_and_references(id)) {
             Ok(()) => json_response(200, body_json(summary(&config))),
             Err(UpdateError::Edit(_)) => error_response(404, "model is unknown"),
             Err(_) => error_response(500, "configuration could not be saved"),
@@ -4861,7 +4859,7 @@ impl Server {
             }
         };
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |fresh| fresh.add_favourite(&id)) {
+        match self.apply_config_edit(&mut config, &|fresh| fresh.add_favourite(&id)) {
             Ok(()) => json_response(200, Self::favourites_body(&config)),
             Err(UpdateError::Edit(error)) if error.message() == "favourite list is full" => {
                 error_response(409, "favourite list is full")
@@ -4876,7 +4874,7 @@ impl Server {
     /// exist, which is why this is not the same refusal as `add_favourite`.
     fn remove_favourite(&self, model: &str) -> Response {
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |fresh| fresh.remove_favourite(model)) {
+        match self.apply_config_edit(&mut config, &|fresh| fresh.remove_favourite(model)) {
             Ok(()) => json_response(200, Self::favourites_body(&config)),
             Err(UpdateError::Edit(_)) => error_response(404, "favourite is unknown"),
             Err(_) => error_response(500, "configuration could not be saved"),
@@ -4890,10 +4888,11 @@ impl Server {
         body_json(serde_json::json!({ "favourites": config.favourites() }))
     }
 
+    // Share the locked read/modify/write path across edits with the same result type.
     fn apply_config_edit<T, E>(
         &self,
         config: &mut UserConfig,
-        edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
+        edit: &dyn Fn(&mut UserConfig) -> Result<T, E>,
     ) -> Result<T, UpdateError<E>> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if let Some(store) = &self.windows_config {
@@ -6432,7 +6431,7 @@ impl Server {
             return;
         }
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |next| next.record_use(&model)) {
+        match self.apply_config_edit(&mut config, &|next| next.record_use(&model)) {
             Ok(()) => {}
             Err(UpdateError::Edit(error)) => {
                 eprintln!("nxa-server: model usage was not recorded ({error})");

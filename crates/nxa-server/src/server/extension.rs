@@ -1512,34 +1512,8 @@ impl Server {
             Ok(nxa_extensions::control::OperationReceipt::Replay { status, body }) => {
                 Response::new(status, "application/json", body)
             }
-            Ok(nxa_extensions::control::OperationReceipt::Reserved(mut ticket)) => {
-                let response = dispatch();
-                if matches!(
-                    operation,
-                    nxa_extensions::control::Operation::RunSubmit
-                        | nxa_extensions::control::Operation::QueueAdd
-                ) && matches!(response.status, 201 | 202)
-                    && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
-                    && let Some(run) = body.get("run").and_then(Value::as_str)
-                    && let Err(error) =
-                        ticket.correlate(nxa_extensions::control::OperationCorrelation {
-                            session: None,
-                            run: Some(run.to_owned()),
-                        })
-                {
-                    return extension_error(error);
-                }
-                #[cfg(test)]
-                if operation == nxa_extensions::control::Operation::RunSubmit
-                    && response.status == 201
-                    && let Some(gate) = &self.extension_before_submit_finish
-                {
-                    gate();
-                }
-                match ticket.finish(Some((response.status, response.body.clone()))) {
-                    Ok(()) => response,
-                    Err(_) => error_response(503, "extension operation outcome is uncertain"),
-                }
+            Ok(nxa_extensions::control::OperationReceipt::Reserved(ticket)) => {
+                self.finish_extension_receipt(ticket, operation, dispatch())
             }
             Err(error) => extension_error(error),
         };
@@ -1549,6 +1523,38 @@ impl Server {
             return extension_error(error);
         }
         response
+    }
+
+    fn finish_extension_receipt(
+        &self,
+        mut ticket: nxa_extensions::control::ReceiptHandle,
+        operation: nxa_extensions::control::Operation,
+        response: Response,
+    ) -> Response {
+        use nxa_extensions::control::{Operation, OperationCorrelation};
+
+        if matches!(operation, Operation::RunSubmit | Operation::QueueAdd)
+            && matches!(response.status, 201 | 202)
+            && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(run) = body.get("run").and_then(Value::as_str)
+            && let Err(error) = ticket.correlate(OperationCorrelation {
+                session: None,
+                run: Some(run.to_owned()),
+            })
+        {
+            return extension_error(error);
+        }
+        #[cfg(test)]
+        if operation == Operation::RunSubmit
+            && response.status == 201
+            && let Some(gate) = &self.extension_before_submit_finish
+        {
+            gate();
+        }
+        match ticket.finish(Some((response.status, response.body.clone()))) {
+            Ok(()) => response,
+            Err(_) => error_response(503, "extension operation outcome is uncertain"),
+        }
     }
 }
 

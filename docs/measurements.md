@@ -7,6 +7,49 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — size-aware block placement and shared Server paths
+
+Local macOS arm64 on `80a47833` plus the sixth size trial (fifth skipped).
+Repeated the fourth trial's build and [signed payload checks](tasks/evidence/26j-candidate.md)
+in `dist/26j-six.2UmAHq/shared`. All four builds retain background tasks
+and panic unwinding. The only compiler change is `--apply-ext-tsp-for-size`
+at final link. Server shares configuration edits with matching result types,
+avoids cloning a removed provider and shares receipt completion across routes.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs fourth trial |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,705,840 B | `036353f3d995fd247796d762ae7056a8a1740fc6275191bc5cabbf84051939a4` | 1,489,394 B | −25,644 B |
+| Core/Server-minimal | 3,488,304 B | `1ff1fe581cf602c4e8a000f796a31f63632b434f25405043df87ed7207c3b239` | 1,093,346 B | −22,032 B |
+| Full without Container | 4,557,568 B | `e45be03308c56456d41829cd06ef3b2d22300646b06a5a42c053eb1e47df9cef` | 1,442,826 B | −25,700 B |
+| Core/Server-minimal without Container | 3,323,616 B | `8b8dbc5543708ded13ae8e48d0a898bb5cf20b8958060975a87d02c8146f9d2b` | 1,045,714 B | −21,520 B |
+
+Without Container, block placement alone gave 1,444,282 B Full and
+1,047,022 B minimal. The Server changes saved another 1,456 and 1,308 B.
+Three warm batches of 50 direct `headless --stdio` launches per no-Container
+Full binary gave median spawn-to-ready ranges of 4.25–4.58 ms before and
+4.26–4.45 ms after. This is a local startup sample only.
+
+Default Full still needs **14,835 B** and was discarded before verification.
+The three verified DMG SHA-256 digests are:
+
+- Default minimal: `09254500c7980d2bcf093e9dd8cc52cbe0dc3567d9f15b3dd0cb9871ee20d5ee`
+- Full without Container: `6849ca5a72fd1cbd35713666d50c0bfbc7058906fc4560d6bb25265e3ac1a929`
+- Minimal without Container: `447ca59c5aa0c1f6ef6d9bef0e342986855dad9e33c168ecd883c674831fcfe5`
+
+All four signed payloads passed 25 reference host scenarios, transport,
+16 history cases and paired variant checks. The no-Container Full image
+passed `scripts/check-macos-dmg.sh`. Server and Headless explicitly refused
+Container on both measurement builds. The strict gate still applies to the
+default variants. With all six package LLVM flags in target `RUSTFLAGS`,
+`release-package` passed 40 Server peer tests and 10 runtime/TUI panic tests.
+
+Repeating the minimal probe without either capability gave a 3,224,608 B
+payload (`e24ff2e82af7fefaff2416219d1425c9d2fb8c36473cfefc2951fc8e9c50a8c6`)
+and verified 1,015,006 B DMG (`110dead16e60ca4d6bd6bae777a323b03ac7fc76e4d9a48f038df7365cc2d085`).
+It passed transport, history, variant and 24 host scenarios without
+`--transfer`, which requires background tasks. It needs another 15,007 B
+to fall strictly below 1,000,000 B.
+
 ## Task 26J — SSE state and basic register allocation
 
 Local macOS arm64 on `fce72fb7` plus the fourth size trial, outputs under
