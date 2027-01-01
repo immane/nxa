@@ -6,7 +6,7 @@
 //! subscribers receive copies without blocking the reader. No text,
 //! reasoning, tool arguments or approval details enter a projection.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use nxa_core::{EventPayload, RunEvent, RunOutcome};
 use serde_json::{Value, json};
@@ -299,6 +299,7 @@ pub enum PollOutcome {
 }
 
 struct Subscriber {
+    id: u64,
     queue: VecDeque<(ProjectedEvent, usize)>,
     bytes: usize,
     loss: Option<LossReason>,
@@ -308,7 +309,8 @@ struct Subscriber {
 /// overflow marks only that subscriber lost and invalidates its cursor.
 pub struct ProjectionHub {
     projection: Projection,
-    subscribers: BTreeMap<u64, Subscriber>,
+    // Monotonic IDs keep this small, bounded list sorted for polling.
+    subscribers: Vec<Subscriber>,
     next_id: u64,
     max_subscribers: usize,
     max_events: usize,
@@ -336,7 +338,7 @@ impl ProjectionHub {
     ) -> Self {
         Self {
             projection,
-            subscribers: BTreeMap::new(),
+            subscribers: Vec::new(),
             next_id: 1,
             max_subscribers: max_subscribers.max(1),
             max_events: max_events.max(1),
@@ -355,19 +357,19 @@ impl ProjectionHub {
         }
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or(LossReason::Closed)?;
-        self.subscribers.insert(
+        self.subscribers.push(Subscriber {
             id,
-            Subscriber {
-                queue: VecDeque::new(),
-                bytes: 0,
-                loss: None,
-            },
-        );
+            queue: VecDeque::new(),
+            bytes: 0,
+            loss: None,
+        });
         Ok(id)
     }
 
     pub fn unsubscribe(&mut self, id: u64) {
-        self.subscribers.remove(&id);
+        if let Ok(index) = self.subscribers.binary_search_by_key(&id, |s| s.id) {
+            self.subscribers.remove(index);
+        }
     }
 
     pub fn publish(
@@ -398,7 +400,7 @@ impl ProjectionHub {
             let bytes = serde_json::to_vec(&projected.to_json())
                 .map_err(|_| ProjectionError::Limit)?
                 .len();
-            for subscriber in self.subscribers.values_mut() {
+            for subscriber in &mut self.subscribers {
                 if subscriber.loss.is_some() {
                     continue;
                 }
@@ -418,9 +420,10 @@ impl ProjectionHub {
     }
 
     pub fn poll(&mut self, id: u64) -> PollOutcome {
-        let Some(subscriber) = self.subscribers.get_mut(&id) else {
+        let Ok(index) = self.subscribers.binary_search_by_key(&id, |s| s.id) else {
             return PollOutcome::Unknown;
         };
+        let subscriber = &mut self.subscribers[index];
         if let Some(loss) = subscriber.loss {
             return PollOutcome::Gap(loss);
         }
@@ -438,7 +441,7 @@ impl ProjectionHub {
 
     fn close(&mut self, reason: LossReason) {
         self.closed = true;
-        for subscriber in self.subscribers.values_mut() {
+        for subscriber in &mut self.subscribers {
             subscriber.queue.clear();
             subscriber.bytes = 0;
             subscriber.loss = Some(reason);
@@ -1146,10 +1149,11 @@ mod tests {
     #[test]
     fn detached_observer_does_not_consume_another_readers_terminal() {
         let mut hub = ProjectionHub::new(3, "session-one", "run-one");
-        let remaining = hub.subscribe().unwrap();
         let detached = hub.subscribe().unwrap();
+        let remaining = hub.subscribe().unwrap();
         hub.publish(3, &started(0)).unwrap();
         hub.unsubscribe(detached);
+        let replacement = hub.subscribe().unwrap();
         hub.publish(3, &finished(1, RunOutcome::Completed)).unwrap();
         assert_eq!(hub.subscribe(), Err(LossReason::Closed));
         assert_eq!(
@@ -1157,6 +1161,9 @@ mod tests {
             Err(ProjectionError::AfterTerminal)
         );
         assert_eq!(hub.poll(detached), PollOutcome::Unknown);
+        assert!(
+            matches!(hub.poll(replacement), PollOutcome::Next(e) if e.terminal && e.cursor == 1)
+        );
         assert!(matches!(hub.poll(remaining), PollOutcome::Next(e) if e.cursor == 0));
         assert!(matches!(hub.poll(remaining), PollOutcome::Next(e) if e.terminal && e.cursor == 1));
         assert_eq!(hub.poll(remaining), PollOutcome::Empty);

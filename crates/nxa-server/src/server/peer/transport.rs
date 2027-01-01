@@ -2,7 +2,6 @@
 //! grant and settle callbacks even while the synchronous owner is dispatching.
 use super::{Binding, ConnectionGrant, ExtensionControl, LIMIT, MAX_ID, Server, control, fields};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
@@ -77,6 +76,7 @@ enum Answer {
 }
 
 struct Pending {
+    id: u64,
     nonce: String,
     deadline: Instant,
     answer: Answer,
@@ -90,7 +90,8 @@ pub(super) struct Peer {
     revoked: AtomicBool,
     revoke: Option<Box<dyn Fn() + Send + Sync>>,
     next: AtomicU64,
-    pending: Mutex<BTreeMap<u64, Pending>>,
+    // At most eight outstanding calls; results may arrive in any order.
+    pending: Mutex<Vec<Pending>>,
     outbound: mpsc::SyncSender<(Value, Instant)>,
 }
 
@@ -99,14 +100,7 @@ pub(super) struct Peer {
 struct Waiting<'a>(&'a Peer, u64);
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if self
-            .0
-            .pending
-            .lock()
-            .expect("pending")
-            .remove(&self.1)
-            .is_some()
-        {
+        if self.0.take_pending(self.1).is_some() {
             self.0.send(
                 json!({"v":2,"kind":"cancel","id":self.1}),
                 Instant::now() + WRITE,
@@ -116,6 +110,12 @@ impl Drop for Waiting<'_> {
 }
 
 impl Peer {
+    fn take_pending(&self, id: u64) -> Option<Pending> {
+        let mut pending = self.pending.lock().expect("pending");
+        let index = pending.iter().position(|call| call.id == id)?;
+        Some(pending.swap_remove(index))
+    }
+
     pub(super) fn live(&self) -> bool {
         self.active.load(Ordering::Acquire) && Instant::now() < self.binding.expires
     }
@@ -200,14 +200,12 @@ impl Peer {
         if pending.len() >= CALLBACKS || id > MAX_ID {
             return None;
         }
-        pending.insert(
+        pending.push(Pending {
             id,
-            Pending {
-                nonce: nonce.clone(),
-                deadline,
-                answer,
-            },
-        );
+            nonce: nonce.clone(),
+            deadline,
+            answer,
+        });
         drop(pending);
         let guard = Waiting(self, id);
         self.send(
@@ -262,7 +260,7 @@ impl Peer {
             }
             match frame["kind"].as_str() {
                 Some("result") if count == Some(5) && frame["challenge"].is_string() => {
-                    let Some(call) = self.pending.lock().expect("pending").remove(&id) else {
+                    let Some(call) = self.take_pending(id) else {
                         if id >= self.next.load(Ordering::Relaxed) {
                             break;
                         }
@@ -420,7 +418,7 @@ impl Channel {
             revoked: AtomicBool::new(false),
             revoke: owner.map(|grant| Box::new(grant.revoker()) as Box<dyn Fn() + Send + Sync>),
             next: AtomicU64::new(1),
-            pending: Mutex::new(BTreeMap::new()),
+            pending: Mutex::new(Vec::new()),
             outbound,
         });
         Ok(Self {
@@ -509,7 +507,8 @@ impl Channel {
                             .pending
                             .lock()
                             .expect("pending")
-                            .contains_key(&frame["id"].as_u64().unwrap())
+                            .iter()
+                            .any(|call| Some(call.id) == frame["id"].as_u64())
                     {
                         continue;
                     }
@@ -578,7 +577,7 @@ mod tests {
             revoked: AtomicBool::new(false),
             revoke: None,
             next: AtomicU64::new(1),
-            pending: Mutex::new(BTreeMap::new()),
+            pending: Mutex::new(Vec::new()),
             outbound,
         };
         let (tx, rx) = mpsc::sync_channel(1);
@@ -612,7 +611,7 @@ mod tests {
                 counter.fetch_add(1, Ordering::SeqCst);
             })),
             next: AtomicU64::new(1),
-            pending: Mutex::new(BTreeMap::new()),
+            pending: Mutex::new(Vec::new()),
             outbound,
         });
         let first = Arc::clone(&peer);
@@ -640,7 +639,7 @@ mod tests {
             revoked: AtomicBool::new(false),
             revoke: None,
             next: AtomicU64::new(1),
-            pending: Mutex::new(BTreeMap::new()),
+            pending: Mutex::new(Vec::new()),
             outbound,
         };
         assert!(!peer.revoke());
@@ -667,7 +666,7 @@ mod tests {
                     counter.fetch_add(1, Ordering::SeqCst);
                 })),
                 next: AtomicU64::new(1),
-                pending: Mutex::new(BTreeMap::new()),
+                pending: Mutex::new(Vec::new()),
                 outbound,
             });
             let barrier = Arc::new(Barrier::new(2));
@@ -708,7 +707,7 @@ mod tests {
             revoked: AtomicBool::new(false),
             revoke: None,
             next: AtomicU64::new(1),
-            pending: Mutex::new(BTreeMap::new()),
+            pending: Mutex::new(Vec::new()),
             outbound,
         };
         let (tx, rx) = mpsc::sync_channel(1);

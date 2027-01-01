@@ -6,7 +6,7 @@
 //! invalidates all authority and a host must use a new generation. Receipts
 //! can optionally be backed by a host-selected private durable ledger.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -331,7 +331,8 @@ struct Grant {
     revoked: bool,
     // Each bind gets a fresh identity so handles from a released binding
     // cannot match a replacement that reuses the same session ID.
-    sessions: BTreeMap<String, Arc<()>>,
+    // Grant validation caps this unordered list at 32 bindings.
+    sessions: Vec<(String, Arc<()>)>,
     accepted_runs: u32,
     reserved_runs: u32,
 }
@@ -360,10 +361,22 @@ impl Grant {
         OperationScope::from_spec(&self.spec)
     }
 
-    fn session_matches(&self, session: &str, identity: &Arc<()>) -> bool {
+    fn session_identity(&self, session: &str) -> Option<&Arc<()>> {
         self.sessions
-            .get(session)
+            .iter()
+            .find(|(id, _)| id == session)
+            .map(|(_, identity)| identity)
+    }
+
+    fn session_matches(&self, session: &str, identity: &Arc<()>) -> bool {
+        self.session_identity(session)
             .is_some_and(|bound| Arc::ptr_eq(bound, identity))
+    }
+
+    fn unbind(&mut self, session: &str) {
+        if let Some(index) = self.sessions.iter().position(|(id, _)| id == session) {
+            self.sessions.swap_remove(index);
+        }
     }
 }
 
@@ -688,7 +701,7 @@ impl ExtensionControl {
             Grant {
                 spec,
                 revoked: false,
-                sessions: BTreeMap::new(),
+                sessions: Vec::new(),
                 accepted_runs: 0,
                 reserved_runs: 0,
             },
@@ -1106,18 +1119,18 @@ impl ExtensionControl {
         if grant.sessions.len() >= grant.spec.max_sessions as usize {
             return Err(ControlError::Limit);
         }
-        if grant.sessions.contains_key(session) {
+        if grant.session_identity(session).is_some() {
             return Err(ControlError::Conflict);
         }
         let identity = Arc::new(());
-        grant.sessions.insert(session.to_owned(), identity.clone());
+        grant.sessions.push((session.to_owned(), identity.clone()));
         Ok((grant.view(), identity, grant.spec.expires_ms))
     }
 
     pub fn release_session(&self, token: &str, session: &str) {
         let mut inner = self.inner.lock().expect("control lockable");
         if let Some(grant) = inner.grants.get_mut(token) {
-            grant.sessions.remove(session);
+            grant.unbind(session);
         }
     }
 
@@ -1135,8 +1148,7 @@ impl ExtensionControl {
         let now_ms = inner.now_ms;
         let grant = authorize_mut(&mut inner, token, installation, operation, now_ms)?;
         let identity = grant
-            .sessions
-            .get(session)
+            .session_identity(session)
             .cloned()
             .ok_or(ControlError::Forbidden)?;
         Ok(ScopedSession {
@@ -1242,7 +1254,7 @@ impl ExtensionControl {
                 correlation
                     .session
                     .as_ref()
-                    .and_then(|id| grant.sessions.get(id))
+                    .and_then(|id| grant.session_identity(id))
                     .cloned()
             });
             (grant.scope(), live_target)
@@ -1507,7 +1519,7 @@ impl ExtensionControl {
         // Create/restore reserve their receipt before binding a session.
         let live_target = pending.live_target.clone().or_else(|| {
             let id = pending.correlation.session.as_ref()?;
-            inner.grants.get(token)?.sessions.get(id).cloned()
+            inner.grants.get(token)?.session_identity(id).cloned()
         });
         let _expired_all = inner.expire_all(now_ms);
         let mut limit_exceeded = false;
@@ -1799,7 +1811,7 @@ impl Drop for SessionLease {
         if let Some(grant) = inner.grants.get_mut(&scoped.token)
             && grant.session_matches(&scoped.session, &scoped.identity)
         {
-            grant.sessions.remove(&scoped.session);
+            grant.unbind(&scoped.session);
         }
     }
 }

@@ -7,6 +7,29 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — bounded collection size trial (Full still over budget)
+
+Local macOS arm64, `56ee0e68` plus the bounded callback, subscriber and
+session collections and shared provider/tool envelopes. Repeated the
+[26J.5C build and matrix](tasks/evidence/26j-candidate.md) in
+`dist/26sizej.0p7T7W/check` with the same features and panic unwinding.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs 26J.5C |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,935,728 B | `15c20149b9eb4e35598ac0b4b4ad43129e623ef6d1eba63884e1cb7d820cf2e3` | 1,594,006 B | −36,632 B |
+| Core/Server-minimal | 3,685,360 B | `05ab90c3293b9ff5d51a628e4bc7680bc2f51ecdaae10ef9eeb1885f809a2567` | 1,181,138 B | −5,128 B |
+
+Both signed payloads passed the 25 reference-host scenarios, transport,
+16 history cases and variant checks. Minimal passed `hdiutil verify`.
+Full was discarded before verification and needs at least **119,447 B**
+more savings. Its stock ULMO decreased only 6,556 B, so the repacked delta
+should not be attributed entirely to code removal.
+
+An earlier diagnostic Full build with shared envelopes and
+`CARGO_PROFILE_RELEASE_PACKAGE_PANIC=abort` measured 1,312,626 B. It is
+not a candidate: abort bypasses run-driver supervision and tool-worker
+unknown-effect reporting in `nxa-runtime`. No release profile change.
+
 ## Task 26J.5C — signed candidate measurement (Full size gate failed)
 
 Local macOS arm64 build on commit `0d3a4a68` using the standard

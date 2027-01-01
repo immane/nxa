@@ -371,6 +371,24 @@ fn valid_opaque_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+fn action_payload(action: &str, field: &str, value: Value) -> Value {
+    let mut payload = Map::with_capacity(2);
+    payload.insert("action".to_owned(), Value::String(action.to_owned()));
+    payload.insert(field.to_owned(), value);
+    Value::Object(payload)
+}
+
+fn validate_close(value: &Value, field: &str, expected: &str) -> Result<(), AgentError> {
+    let object = value.as_object().ok_or_else(invalid)?;
+    only_allowed_keys(object, &[field, "closed"], &[]).ok_or_else(invalid)?;
+    if string_field(object, field)? != expected
+        || object.get("closed").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 struct ProviderAdapter {
     peer: Arc<dyn PeerCallbacks>,
     timeout: Duration,
@@ -434,7 +452,7 @@ impl ProviderAdapter {
         };
         let request = encode_model_request(request);
         let open = match self.callback(
-            json!({"action": "open", "request": request}),
+            action_payload("open", "request", request),
             context,
             deadline,
         ) {
@@ -469,7 +487,7 @@ impl ProviderAdapter {
                 return Err(timeout_error());
             }
             let result = self.callback(
-                json!({"action": "pull", "stream": stream}),
+                action_payload("pull", "stream", Value::String(stream.to_owned())),
                 context,
                 deadline,
             )?;
@@ -540,18 +558,11 @@ impl ProviderAdapter {
         let result = request_bounded(
             &self.peer,
             PROVIDER_CAPABILITY,
-            json!({"action": "close", "stream": stream}),
+            action_payload("close", "stream", Value::String(stream.to_owned())),
             CLEANUP_TIMEOUT,
             "peer provider close did not complete",
         )?;
-        let object = result.as_object().ok_or_else(invalid)?;
-        only_allowed_keys(object, &["stream", "closed"], &[]).ok_or_else(invalid)?;
-        if string_field(object, "stream")? != stream
-            || object.get("closed").and_then(Value::as_bool) != Some(true)
-        {
-            return Err(invalid());
-        }
-        Ok(())
+        validate_close(&result, "stream", stream)
     }
 }
 
@@ -710,7 +721,7 @@ impl ToolAdapter {
                 return Err(timeout_error());
             }
             let result = self.callback(
-                json!({"action": "pull", "handle": handle}),
+                action_payload("pull", "handle", Value::String(handle.to_owned())),
                 context,
                 deadline,
             )?;
@@ -727,18 +738,11 @@ impl ToolAdapter {
         let result = request_bounded(
             &self.peer,
             self.capability,
-            json!({"action": "close", "handle": handle}),
+            action_payload("close", "handle", Value::String(handle.to_owned())),
             CLEANUP_TIMEOUT,
             "peer tool close did not complete",
         )?;
-        let object = result.as_object().ok_or_else(invalid)?;
-        only_allowed_keys(object, &["handle", "closed"], &[]).ok_or_else(invalid)?;
-        if string_field(object, "handle")? != handle
-            || object.get("closed").and_then(Value::as_bool) != Some(true)
-        {
-            return Err(invalid());
-        }
-        Ok(())
+        validate_close(&result, "handle", handle)
     }
 }
 
