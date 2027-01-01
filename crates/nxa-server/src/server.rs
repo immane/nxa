@@ -2388,6 +2388,15 @@ impl Server {
         false
     }
 
+    fn session_json(&self, id: &str) -> Value {
+        serde_json::json!({
+            "session": id,
+            "execution": self.session(id).map(|s| s.execution.clone()),
+            "delegation": self.session_delegation(id),
+            "writable_helpers": self.session_writable_helpers(id),
+        })
+    }
+
     fn session_writable_helpers(&self, id: &str) -> bool {
         let session = self
             .sessions
@@ -2751,7 +2760,7 @@ impl Server {
             }
         }
         match route {
-            Route::Health => Some(json_response(200, body_json(crate::json::health_json()))),
+            Route::Health => Some(json_value_response(200, crate::json::health_json())),
             Route::DesktopLogin => {
                 let Some(code) = body_str(body, "code") else {
                     return Some(error_response(401, "desktop login failed"));
@@ -2759,10 +2768,7 @@ impl Server {
                 let Some(token) = self.redeem_desktop_login(code) else {
                     return Some(error_response(401, "desktop login failed"));
                 };
-                Some(json_response(
-                    200,
-                    body_json(serde_json::json!({ "token": token })),
-                ))
+                Some(json_value_response(200, serde_json::json!({ "token": token })))
             }
             Route::IssueDesktopLogin => {
                 let Some(code) = body_str(body, "code") else {
@@ -2799,12 +2805,7 @@ impl Server {
                 };
                 match self.create_session_inner(provider, model, project, delegation, task_completions) {
                     Ok(token) => {
-                        let mut reply = serde_json::json!({
-                            "session": token,
-                            "execution": self.session(&token).map(|s| s.execution.clone()),
-                            "delegation": self.session_delegation(&token),
-                            "writable_helpers": self.session_writable_helpers(&token),
-                        });
+                        let mut reply = self.session_json(&token);
                         if task_completions {
                             reply["task_completions"] = Value::Bool(true);
                         }
@@ -2817,7 +2818,7 @@ impl Server {
                         if let Some(project) = project {
                             reply["project"] = Value::String(project.to_owned());
                         }
-                        Some(json_response(201, body_json(reply)))
+                        Some(json_value_response(201, reply))
                     }
                     Err(error) => Some(error_response(error.status(), error.message())),
                 }
@@ -2832,17 +2833,10 @@ impl Server {
                     Err(response) => return Some(response),
                 };
                 let success = |token: String, project: Option<&str>| {
-                    json_response(
-                        200,
-                        body_json(serde_json::json!({
-                            "session": token,
-                            "execution": self.session(&token).map(|s| s.execution.clone()),
-                            "restored": true,
-                            "project": project,
-                            "delegation": self.session_delegation(&token),
-                            "writable_helpers": self.session_writable_helpers(&token),
-                        })),
-                    )
+                    let mut reply = self.session_json(&token);
+                    reply["restored"] = Value::Bool(true);
+                    reply["project"] = serde_json::json!(project);
+                    json_value_response(200, reply)
                 };
                 let open_project = self
                     .sessions
@@ -2970,9 +2964,7 @@ impl Server {
                     .expect("attachments lockable")
                     .stage(body);
                 Some(match result {
-                    Ok(()) => {
-                        json_response(201, body_json(serde_json::json!({"reply": "staged"})))
-                    }
+                    Ok(()) => json_value_response(201, serde_json::json!({"reply": "staged"})),
                     Err((status, message)) => error_response(status, message),
                 })
             }),
@@ -3035,12 +3027,9 @@ impl Server {
                         .handle
                         .block_on(runtime.side_question(&entry.session, question))
                     {
-                        Ok((answer, usage)) => json_response(
-                            200,
-                            body_json(serde_json::json!({
-                                "answer": answer, "usage": json::usage_json(&usage)
-                            })),
-                        ),
+                        Ok((answer, usage)) => json_value_response(200, serde_json::json!({
+                            "answer": answer, "usage": json::usage_json(&usage)
+                        })),
                         Err(error) => {
                             let status = match error.category() {
                                 nxa_core::ErrorCategory::InvalidInput => 400,
@@ -3049,10 +3038,7 @@ impl Server {
                                 | nxa_core::ErrorCategory::UnsupportedCapability => 409,
                                 _ => 503,
                             };
-                            json_response(
-                                status,
-                                body_json(serde_json::json!({ "error": error.message() })),
-                            )
+                            json_value_response(status, serde_json::json!({ "error": error.message() }))
                         }
                     },
                 )
@@ -3073,7 +3059,7 @@ impl Server {
                         if !preview.edits.is_empty() {
                             value["edits"] = exploration::edits_json(&preview.edits);
                         }
-                        json_response(200, body_json(value))
+                        json_value_response(200, value)
                     },
                     None => error_response(404, "unknown helper"),
                 })
@@ -3207,13 +3193,10 @@ impl Server {
                                 serde_json::json!({"name": name, "directory": directory})
                             })
                             .collect();
-                        json_response(
-                            200,
-                            body_json(serde_json::json!({
-                                "items": items,
-                                "truncated": browse.truncated,
-                            })),
-                        )
+                        json_value_response(200, serde_json::json!({
+                            "items": items,
+                            "truncated": browse.truncated,
+                        }))
                     }
                     None => {
                         error_response(404, "project directory is unavailable")
@@ -7077,6 +7060,10 @@ fn error_response(status: u16, message: &'static str) -> Response {
 
 fn json_response(status: u16, body: Vec<u8>) -> Response {
     Response::new(status, "application/json", body)
+}
+
+fn json_value_response(status: u16, body: Value) -> Response {
+    json_response(status, body_json(body))
 }
 
 #[cfg(all(

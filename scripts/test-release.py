@@ -109,7 +109,9 @@ class MacosRepackTests(unittest.TestCase):
                 pos += 80
         struct.pack_into("<II8xII", binary, 0, 0xFEEDFACF, 0x0100000C, 2, pos - 32)
         raw = bytes(64 * dmg.SECTOR) + binary
-        stock = self.stock_image([raw[:256*1024], raw[256*1024:]])
+        # A small tail run must not hide the Mach-O boundaries from the repacker.
+        tail = 48 * dmg.SECTOR
+        stock = self.stock_image([raw[:256*1024], raw[256*1024:-tail], raw[-tail:]])
 
         def codec(data, *args):
             if "--decompress" in args:

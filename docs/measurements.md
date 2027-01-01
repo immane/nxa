@@ -7,6 +7,36 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — compact unwind and short XZ tails
+
+Local macOS arm64, `bedde416` plus shared server responses and the packaging
+changes below. Used the [26J.5C commands](tasks/evidence/26j-candidate.md)
+with `dist/26j-round2.BUNqiE/final`, rustc 1.99.0 / LLVM 23.1.1 and both
+standard Container-inclusive variants.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs bounded collections |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,722,320 B | `f874b1fbec46dd263b8a22c45f70c7c535fbe1acb353fd5fa1a37135632d6385` | 1,560,906 B | −33,100 B |
+| Core/Server-minimal | 3,504,784 B | `1f6b244b1e5b9c68c83a333a108fb29ccf522f360341efc7de2284aeacc15617` | 1,154,574 B | −26,564 B |
+
+The final LTO link allows Mach-O compact unwind for Rust's personality.
+Full `__eh_frame` fell to 38,768 B. Panic unwinding stays enabled. With
+`MACOSX_DEPLOYMENT_TARGET=13.0`, `CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
+and `RUSTFLAGS="-C llvm-args=--enable-machine-outliner=never -C llvm-args=--emit-compact-unwind-non-canonical=true"`,
+`cargo test --locked --offline --target aarch64-apple-darwin --profile release-package -p nxa-runtime -p nxa-tui --lib panic`
+passed 2 runtime and 8 TUI tests.
+
+Repacking the same recreated 26J.5C stock image before and after including
+the trailing 48-sector XZ run gave 1,630,630 and 1,598,350 B. Previously
+the missing tail prevented whole-file matching. The diagnostic image passed
+verification, read-only mounting, signature checks and payload comparison.
+This explains most of the previous round's gain; do not count it twice.
+
+Both new signed payloads passed the 25 host scenarios, 16 history cases,
+transport and variant checks. The first minimal host run hit a connection
+reset; a complete rerun passed. Minimal DMG verified. Full was rejected
+before verification and still needs **86,347 B** of savings.
+
 ## Task 26J — bounded collection size trial (Full still over budget)
 
 Local macOS arm64, `56ee0e68` plus the bounded callback, subscriber and

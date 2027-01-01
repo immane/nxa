@@ -13,6 +13,14 @@ use std::sync::Arc;
 const BAD: &str = "invalid request";
 const DENIED: &str = "unavailable";
 
+fn unavailable(status: u16) -> (u16, Value) {
+    (status, json!({"error":DENIED}))
+}
+
+fn invalid_request() -> (u16, Value) {
+    (400, json!({"error":BAD}))
+}
+
 pub(super) fn dispatch(
     server: &Arc<Server>,
     ledger: &Arc<ExtensionControl>,
@@ -21,27 +29,26 @@ pub(super) fn dispatch(
     frame: &Value,
 ) -> (u16, Value) {
     let Some(name) = frame["op"].as_str().filter(|cap| peer.has(cap)) else {
-        return (403, json!({"error":DENIED}));
+        return unavailable(403);
     };
     let body = &frame["body"];
     if name == REWIND {
-        return rewind::dispatch(server, peer, owner, body)
-            .unwrap_or_else(|status| (status, json!({"error":DENIED})));
+        return rewind::dispatch(server, peer, owner, body).unwrap_or_else(unavailable);
     }
     let Some(op) = operation(name) else {
-        return (400, json!({"error":BAD}));
+        return invalid_request();
     };
     if op == Operation::RunObserve {
         return match observe(server, peer, owner, body) {
             Ok(value) => (200, value),
-            Err(_) => (403, json!({"error":DENIED})),
+            Err(_) => unavailable(403),
         };
     }
     let Ok(request) = request(op, body, owner, peer) else {
-        return (400, json!({"error":BAD}));
+        return invalid_request();
     };
     if !peer.live() {
-        return (403, json!({"error":DENIED}));
+        return unavailable(403);
     }
     let response = server.extension_route(&request, ledger);
     let data = if response.body.is_empty() {
@@ -49,7 +56,7 @@ pub(super) fn dispatch(
     } else if let Ok(value) = serde_json::from_slice(&response.body) {
         value
     } else {
-        return (503, json!({"error":DENIED}));
+        return unavailable(503);
     };
     (response.status, data)
 }

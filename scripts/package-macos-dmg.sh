@@ -101,7 +101,9 @@ if ! xz --arm64 --lzma2 </dev/null >/dev/null; then
   exit 1
 fi
 # Repeated ARM64 instruction sequences compress better in ULMO than the
-# smaller executable produced by outlining. Scope this to the final LTO link.
+# smaller executable produced by outlining. Let LLVM encode frames using
+# Rust's panic personality in Mach-O compact unwind too; unrepresentable
+# frames still fall back to DWARF. Scope both options to the final LTO link.
 # Match the launcher and Info.plist. Targeting macOS 13 also reduces the
 # compressed size of the bundled multicall executable.
 # The measurement variant changes only the feature set; keep every other input matched.
@@ -110,13 +112,15 @@ if [ "$VARIANT" = core-minimal ]; then
     cargo rustc --profile "$PROFILE" --locked \
     --target "$TARGET" --target-dir "$BUILD" -p nxa-cli \
     --no-default-features --features "$FEATURES" --bin nxa \
-    -- -C llvm-args=--enable-machine-outliner=never
+    -- -C llvm-args=--enable-machine-outliner=never \
+       -C llvm-args=--emit-compact-unwind-non-canonical=true
 else
   MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
     cargo rustc --profile "$PROFILE" --locked \
     --target "$TARGET" --target-dir "$BUILD" -p nxa-cli \
     --features "tui,web,app,$FEATURES" --bin nxa \
-    -- -C llvm-args=--enable-machine-outliner=never
+    -- -C llvm-args=--enable-machine-outliner=never \
+       -C llvm-args=--emit-compact-unwind-non-canonical=true
 fi
 printf 'variant=%s\nfeatures=%s\n' "$VARIANT" \
   "$(if [ "$VARIANT" = core-minimal ]; then echo "$FEATURES"; else echo "tui,web,app,$FEATURES"; fi)" \
