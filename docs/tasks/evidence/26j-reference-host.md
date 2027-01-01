@@ -3,9 +3,10 @@
 **Status:** J.4 implementation and development verification on macOS arm64,
 plus the J.5 preparation fixtures recorded below. [The J.5C signed candidate
 check](26j-candidate.md) records pinned payload digests and the pinned-binary
-matrix; its Full DMG strict gate failed. This is not 26J.5 acceptance or a
-26K matrix result: final joint security review remains open, and `26J–M` and
-`0.7.0` remain incomplete.
+matrix; its Full DMG strict gate failed. The accepted default-package candidate,
+its pinned-digest rerun and final security/permissions review are recorded in
+[26j-default-candidate.md](26j-default-candidate.md). This is not a 26K matrix
+result; `26K`–`26M` and `0.7.0` remain open.
 
 ## Delivered
 
@@ -145,8 +146,8 @@ the matrix; its Full DMG strict gate failed.
 - At the J.4/J.5 preparation checkpoint, no signed payload had been pinned or
   rebuilt. The subsequent [J.5C signed candidate](26j-candidate.md) rebuilt
   both variants and pinned payload digests; its Full DMG strict gate failed at
-  `1,630,638 B` vs `1,474,560 B` (at least 156,079 B must be saved). Size
-  optimization remains deferred.
+  `1,630,638 B` vs `1,474,560 B` (at least 156,079 B must be saved). At J.5C,
+  size optimization remained deferred.
 - The external storage fixture simulates private durable capture, revisions
   and compare-and-swap in the reference process. It is not production storage
   evidence and has no restart/reopen service.

@@ -343,7 +343,7 @@ and fixtures in the contracts before freezing them.
 
 ## 26J–M: Acceptance and release
 
-- [ ] **26J — Reference host.** Supply a minimal out-of-process test peer
+- [x] **26J — Reference host.** Supply a minimal out-of-process test peer
   with no private crate access, package manager or production registry.
   Pin the signed candidate's digest and run all cases against that same binary.
   [Read-only architecture pre-review](evidence/26j-architecture-prereview.md):
@@ -351,19 +351,23 @@ and fixtures in the contracts before freezing them.
   must be completed before the 26K matrix can run against one pinned binary.
   [26J.0–J.2 checkpoint](evidence/26j-connection.md): the first scoped
   saved-revision read and disclosure callback passed on both signed payloads.
-  Full DMG failed the size gate at 1,476,890 B; optimization is deferred.
+  Full DMG failed the size gate at 1,476,890 B; optimization was deferred at
+  that checkpoint.
   [26J.3 runtime adapters](evidence/26j-connection.md#26j3-runtime-adapters)
   add dedicated live control, callbacks and authenticated operator actions.
   [26J.4 reference host](evidence/26j-reference-host.md) implements the
   independent standard-library peer, deterministic fixtures, host driver and
   focused unit/process checks on a development build.
-  [26J.5C signed candidate](evidence/26j-candidate.md) pins both payload digests
-  and passes the matrix against them, but the Full DMG strict size gate fails
-  (`1,630,638 B` vs `1,474,560 B`) and final joint security review remains
-  open. After the default-package decision above, fresh default Full and
-  Core/Server-minimal images pass the strict size gate; see the
-  [default-package measurement](../measurements.md#task-26j--default-packages-omit-container).
-  26J final review and 26K–M remain open.
+  [26J.5C signed candidate](evidence/26j-candidate.md) remains the historical
+  failed-Full-gate record. After the default-package decision above, fresh
+  default Full and Core/Server-minimal images pass the strict size gate; the
+  [accepted default-package candidate](evidence/26j-default-candidate.md) pins
+  both payload and DMG digests, records the pinned-digest 25-scenario matrix and
+  final security/permissions review (read-only Claude Opus 5.5, max effort: no
+  blocking code defect; evidence conditions C1/C2 closed, medium C3 tracked for
+  26L/26M), and accepts 26J for code/task purposes at `3a54137b`. This is local
+  macOS arm64 only; 26K–M remain open. Measurement details:
+  [default packages omit Container](../measurements.md#task-26j--default-packages-omit-container).
 - [ ] **26K — External acceptance.** Record command, platform, artifact,
   result and evidence for each row. If a case needs a core change, rebuild
   and rerun the matrix before freezing.
@@ -399,8 +403,14 @@ and fixtures in the contracts before freezing them.
   and Development defaults. In an isolated Linux VM without sandbox helpers,
   verify Unrestricted file access outside the project, native commands,
   environment inheritance and networking without approval using disposable
-  fixtures. Check cancellation and process cleanup in the same run.
-- [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates.
+  fixtures. Check cancellation and process cleanup in the same run. Include the
+  26J final-review condition C3: under Unrestricted, a provider-peer launch must
+  not let peer-supplied model output read the operator bearer through
+  native-command environments; resolve it with a regression test. Address the
+  other non-blocking 26J review findings carried into 26L in the
+  [accepted default-package candidate](evidence/26j-default-candidate.md#final-security-and-permissions-review).
+- [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates,
+  including 26J review condition C3.
   Record the capability matrix, compatibility fixtures, ownership, migration
   notes, feature-variant distribution metadata and signed artifact digests.
   Verify the final versioned artifacts, repeating acceptance if a binary

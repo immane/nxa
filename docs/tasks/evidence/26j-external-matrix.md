@@ -3,8 +3,11 @@
 **Status:** unsigned development preparation on macOS arm64. The subsequent
 [signed candidate check](26j-candidate.md) pinned both variant payload digests
 and reran the 25-scenario matrix against them; its Full DMG strict gate failed.
-This preparation document itself is not 26J.5 acceptance or a 26K row result,
-and `26J.5`, `26K`–`26M` and `0.7.0` remain open.
+The later default-package candidate passed the gate and is accepted with the
+pinned-digest rerun and final security/permissions review in
+[26j-default-candidate.md](26j-default-candidate.md). This preparation
+document itself is not acceptance or a 26K row result; `26K`–`26M` and `0.7.0`
+remain open.
 
 The independent reference host and its driver now exercise the matrix rows
 through existing public peer, HTTP, plugin, provider and stdio surfaces. Each
@@ -74,7 +77,7 @@ loopback API, explicit disabled surfaces and Full embedded Web UI.
   size gate failed.
 - The J.2 Full DMG gate failed at `1,476,890 B` vs `1,474,560 B`; the J.5C
   signed Full measurement is `1,630,638 B` vs `1,474,560 B` (at least 156,079 B
-  must be saved). Size optimization remains deferred.
+  must be saved). At J.5C, size optimization remained deferred.
 - Linux, Windows, mounted DMG/FAT images, release feature variants and desktop
   launcher probes remain for 26K/26L; the J.5C matrix ran on local macOS signed
   payloads only.

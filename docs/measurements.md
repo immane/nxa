@@ -33,15 +33,19 @@ sh scripts/package-macos-dmg.sh --variant core-minimal "$OUT"
 | Full | `tui,web,app,session-tasks-internal` | 4,557,568 B | `376487daacc2b2255289664536f012338930bb9a407bc618f25b717f7bb417e7` | 1,442,882 B | `cc0db7eb7c35851991911f7e0c718c23842cf45fdcef7ba45ae8d1e280371274` | Passed; 31,678 B below limit |
 | Core/Server-minimal | `session-tasks-internal` | 3,323,616 B | `4bb5fcf6d46ef4766431d01198652ad7fde4c302fae0726c5fdd29e2307776ac` | 1,045,722 B | `31564588e933a60f0feefae80006be4e49e5faeabffd89b10aa20cc90217005c` | Passed; 428,838 B below limit |
 
-Both images passed `hdiutil verify`. Full passed
-`scripts/check-macos-dmg.sh`, including mount, strict signatures and the
-offline TUI/Server/Headless coding workflows. Both signed payloads passed all
-25 reference host scenarios with `--transfer`, transport, 16 history cases and
-paired variant checks. Server and Headless explicitly refused
-`--execution container` in both default builds. `sh -n` on the changed shell
-scripts and all 36 `scripts/test-release.py` cases passed. This changes the
-default package selection without deleting Container support or closing 26J
-final review, 26K–M.
+Both app bundles passed `codesign --verify --deep --strict` and both images
+passed `hdiutil verify`. Full passed `scripts/check-macos-dmg.sh`, including
+mount, strict signatures and the offline TUI/Server/Headless coding workflows.
+Both signed payloads passed all 25 reference host scenarios with `--digest …
+--failures --transfer`, transport, 16 history cases and paired variant checks;
+commands, flags, outputs and the final security/permissions review are recorded
+in [26j-default-candidate.md](tasks/evidence/26j-default-candidate.md). Server
+and Headless explicitly refused `--execution container` in both default builds.
+`sh -n` on the changed shell scripts and all 36 `scripts/test-release.py` cases
+passed. Task 26J is accepted for code/task purposes at `3a54137b`; this changes
+the default package selection without deleting Container support, and 26K–M
+remain open. The medium Unrestricted peer/bearer condition from the final review
+is tracked for 26L/26M in that record.
 
 ## Task 26J — size-aware block placement and shared Server paths
 

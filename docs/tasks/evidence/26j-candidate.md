@@ -1,9 +1,13 @@
 # Task 26J.5C — signed candidate verification
 
-**Status:** signed local macOS arm64 candidate verification on commit
-`0d3a4a68`. Both variants' signed payload digests are pinned and the external
-matrix ran against those exact payloads. **The Full DMG strict size gate
-failed**, so 26J.5 acceptance, 26K–M and `0.7.0` remain open. This is not a
+**Status (historical, superseded for 26J acceptance):** signed local macOS
+arm64 candidate verification on commit `0d3a4a68`. Both variants' signed
+payload digests are pinned and the external matrix ran against those exact
+payloads. **The Full DMG strict size gate failed** on this Container-inclusive
+candidate. The subsequent default-package candidate, its pinned-digest rerun
+and the final security/permissions review are recorded in
+[26j-default-candidate.md](26j-default-candidate.md). This file remains the
+historical J.5C failed-gate record; 26K–M and `0.7.0` remain open. This is not a
 Linux/Windows, mounted-image or release-freeze result.
 
 **Historical note:** This candidate was built when default packages included
@@ -104,6 +108,7 @@ Results on both signed payloads:
   [26j-reference-host.md](26j-reference-host.md), these are local macOS
   results only; Linux/Windows launch checks, mounted DMG/FAT images, release
   feature variants and platform checks remain for 26K/26L.
-- Final joint security review/acceptance of the signed candidate and the
-  release freeze (26M) remain open. No 26K row or 26J.5 acceptance is claimed
-  here.
+- Final joint security review/acceptance was open at the J.5C checkpoint and
+  was subsequently completed for the default-package candidate in
+  [26j-default-candidate.md](26j-default-candidate.md). No 26K row or J.5C
+  acceptance is claimed here.

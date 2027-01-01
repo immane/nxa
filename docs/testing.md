@@ -84,8 +84,11 @@ minimal and Full multicalls and run
 `python3 -B extensions/reference-host/variants.py --minimal PATH --full PATH`.
 The development evidence and row mapping are in
 [tasks/evidence/26j-external-matrix.md](tasks/evidence/26j-external-matrix.md);
-the pinned signed-candidate matrix and failed Full size gate are in
-[tasks/evidence/26j-candidate.md](tasks/evidence/26j-candidate.md).
+the accepted default-package candidate, pinned-digest commands, outputs and
+final security/permissions review are in
+[tasks/evidence/26j-default-candidate.md](tasks/evidence/26j-default-candidate.md);
+[tasks/evidence/26j-candidate.md](tasks/evidence/26j-candidate.md) remains the
+historical J.5C failed-gate record.
 `python3 -B scripts/check-runtime-peer.py` is a
 compatibility entry point for the same driver. On macOS, build with
 `cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
@@ -147,7 +150,12 @@ small C trampoline with no AppKit/WebKit linkage.
 
 The Linux archive uses the size-focused `release-linux-package` profile but
 keeps the same `.tar.gz` layout and `session-tasks-internal` feature; Container
-is omitted from default packages. The Linux archive and i686 WebVM package
+is omitted from default packages. The 26J final review recorded a Low open
+question about whether these packaging paths (`--no-default-features` plus
+`session-tasks-internal`, omitting `tui`/`web`/`app`) intentionally differ from
+the embedded-Web/PTY coverage described here; confirm in 26L.
+[26j-default-candidate.md](tasks/evidence/26j-default-candidate.md#non-blocking-findings-carried-forward)
+tracks the finding. The Linux archive and i686 WebVM package
 build with esbuild 0.28.2 minifying the embedded Web assets by default; the
 WebVM rootfs keeps the kernel-compatible gzip format (compressed
 with zopfli) and does not require a kernel rebuild. The Linux workflow installs
