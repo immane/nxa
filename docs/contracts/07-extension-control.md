@@ -181,7 +181,11 @@ an explicitly reconciled operation, never an ambiguous submit or approval.
 The transport-neutral prototype lives in the `nxa-extensions` crate
 (`control`, `observation` and closed `protocol` helpers). The opt-in HTTP/SSE
 adapter is isolated in `nxa-server::server::extension` and is enabled only by
-the trusted host API `Server::set_extension_control`; no CLI flag installs it.
+the trusted host API `Server::set_extension_control`. The dedicated
+[Unix runtime peer](08-peer-negotiation.md#dedicated-runtime-peer) invokes
+that API internally and blocks `/extensions/v1/` on its loopback listener.
+Only the private v2 dispatcher accepts `history.rewind.v1`. It shares the
+controller's operation ledger; the HTTP v1 route set has no rewind endpoint.
 `nxa-headless` keeps its separate v1 stdio profile and never installs this
 control plane. Scoped HTTP session creation, restoration and inspection
 report the effective `execution` backend and local permission mode. These

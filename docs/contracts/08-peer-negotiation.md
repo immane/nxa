@@ -134,12 +134,14 @@ ReadOnly still applies in every domain.
 | ID | Meaning when granted | Never implies |
 | --- | --- | --- |
 | `transport.check.v1` | Check the private pipe with a correlated callback | Any runtime operation |
+| `history.revision.v1` | Read one bound saved session's logical revision after a disclosure callback | Catalog listing, transcript, restore, live session attachment or mutation |
 | `profile.constraints.v1` | Supply a `Profile` value at run admission | Submission, model access, tool use, instruction trust or approval authority |
 | `approval.decision.v1` | Answer a delegated pre-dispatch `DecisionRequest` with one `Decision` | Human approval, ordinary hook authority, tool invocation or grant management |
 
-These are the only IDs defined so far. Each subsequent
+The [dedicated runtime peer](#dedicated-runtime-peer) defines additional
+role-specific operations. Each subsequent
 operation needs a named capability, payload, bounds, errors and fixtures
-before advertisement. Do not infer the eight [scoped HTTP operations](07-extension-control.md#5-experimental-scoped-adapter-opt-in-memory-default-optional-durable-receipts)
+before advertisement. Do not infer the [scoped HTTP operations](07-extension-control.md#5-experimental-scoped-adapter-opt-in-memory-default-optional-durable-receipts)
 from `ready`, or expose Observe/Intercept/Contribute/Control as unrestricted
 methods. The bootstrap itself grants no run access. Frame correlation,
 backpressure and cancellation for the first operation are defined below.
@@ -191,6 +193,187 @@ frame or direction, unnegotiated operation, reused request ID, timeout,
 broken output and EOF with pending work exit 3. Discard connection state.
 Only a received terminal acknowledgment confirms completion or cancellation;
 otherwise outstanding requests are interrupted. `stale` is not a receipt.
+
+## Private saved revision read
+
+Experimental Unix 26J.0–J.2 profile, wire revision 2. A trusted launcher
+authenticates the installation and starts one operator-selected child with
+exclusive private pipes, using this exact positional invocation:
+
+```text
+nxa headless --peer-history PRINCIPAL INSTALLATION EPOCH STORE PROJECT SESSION GENERATION
+```
+
+The launcher supplies the principal (1–128 ASCII letters, digits, `_` or
+`-`), installation (64 hex digits), positive grant epoch (at most
+9007199254740991), absolute trusted local store directory, project ID,
+session ID and positive saved generation. These are non-secret launch
+metadata. The launcher owns the principal/installation mapping, epoch
+allocation and store location for the child's entire lifetime. It must
+prevent store replacement and keep both the command and pipes out of
+untrusted hands. The child checks pipe type and binding syntax; neither
+the labels nor a FIFO authenticate the other end. Do not expose this
+launcher as a service accepting arbitrary arguments. Revoke by closing
+the channel, terminating and reaping the child and discarding buffered
+output. No reusable credential, live `ConnectionGrant`, operator channel,
+configuration, tool execution or durable receipt exists in this profile.
+
+Only `history.revision.v1` can be negotiated here. `--peer-stdio` cannot
+grant it. The profiles share the bootstrap, framing and exit codes, not
+authority. On an offer for this read, open the existing revision-6 store
+in inspection mode scoped to the supplied project. Missing, inaccessible
+and mismatched bindings refuse with `not-granted`. With no read requested,
+grant nothing and do not open the store. Report `backend:"none"` and
+`permission_mode:null`. Grant epoch and store generation are independent.
+
+The closed `HistoryFrame` shapes use `v:2` and the same positive safe
+integer `id` throughout. Permit one request within 60 s of readiness,
+one callback and no other work. Reject unknown fields, including paths,
+session selectors, operation IDs and approval fields.
+
+| Direction | `kind` | Additional fields |
+| --- | --- | --- |
+| Peer → Core | `request` | `op:"history.revision.v1"` |
+| Core → peer | `callback` | same `op`, fresh `challenge` (32 lowercase hex digits) |
+| Peer → Core | `result` | matching `challenge`, `action:"continue"` or `"deny"` |
+| Peer → Core | `cancel` | none; replaces the result |
+| Core → peer | `reply` | `status:"completed"` and `revision` (canonical decimal u64 string), or only `status:"denied"` / `"cancelled"` |
+
+Core reads `SessionStoreHandle::saved_identity` at grant and dispatch.
+The callback can veto disclosure, never authorize another target or
+approve a tool. On `continue`, Core reads again and discloses the sampled
+revision only if project, generation and revision still match. Unavailable
+or changed data after negotiation yields `denied` without a revision.
+Cancellation returns `cancelled`. The 3 s callback deadline includes reply
+delivery and never extends the request deadline. Wrong correlation, replay,
+invalid results, timeout or pending EOF end the child without disclosure.
+After a terminal reply the child exits. This read does not reserve a
+mutation, guarantee a future write precondition or provide a live snapshot.
+
+## Dedicated runtime peer
+
+The experimental Unix `server --peer-runtime JSON` profile starts a
+**dedicated** operator-authenticated server and explicitly selected trusted
+broker processes. The flag and its inline JSON must precede all other
+server arguments. It is never read from user configuration, a project,
+Plugin v2, MCP, a request, or the environment. Neither headless peer profile
+nor ordinary server startup activates this bridge. There is no grant-issuance
+endpoint. The private controller internally reuses the scoped adapter;
+`/extensions/v1/` is unavailable over this server's loopback listener.
+
+Example launch document (non-secret operator metadata only):
+
+```json
+{
+  "provider":"mock", "model":"m",
+  "bindings":[{
+    "principal":"supervisor",
+    "installation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "epoch":11, "executable":"/opt/nxa-test/broker",
+    "capabilities":["session.create.v1","session.inspect.v1","run.submit.v1",
+                    "run.snapshot.v1","run.observe.v1","run.cancel.v1"]
+  }]
+}
+```
+
+Use `--auth-token-env NAME`, `--tools real` and an operator-selected local
+`--tools-root`. All sessions (including operator sessions) must explicitly
+select `project:"default"` and this provider/model. Selecting this dedicated
+process authorizes its callback roles for that workload, including operator
+submissions. Do not use it for unrelated work. Each installation is a
+trusted, operator-vetted executable in a protected directory outside the
+project, not a sandboxed extension. Use an absolute canonical executable
+path without symlinks or group/world write access. Core launches it directly
+with no arguments, cleared environment, working directory `/`, discarded
+stderr and a private Unix socket pair attached to stdin/stdout. The operator
+is responsible for executable provenance, directory integrity and matching
+the installation label; the label itself is not a signature or credential.
+The process must exit on EOF. There is no search or automatic restart.
+
+The closed document is at most 65,536 bytes. Use 1–5 bindings, one per
+role, with distinct installation IDs (64 lowercase hex digits). Principal,
+provider and model use 1–64 ASCII letters, digits, `_` or `-`. Grant epoch
+is a positive safe integer. Every binding must offer all of its configured
+capabilities (1–32 unique IDs) in `hello`. Extra optional IDs are ignored;
+extra required IDs fail. The handshake cannot downgrade a mandatory gate.
+Each successfully negotiated process gets a fresh opaque connection ID,
+the frozen server execution report and exactly its configured grant set.
+The `ports` field is required only for provider and tool bindings.
+
+`RuntimeFrame` in the [schema](../../extensions/protocol/peer-v2.schema.json)
+defines the closed envelopes. Use one LF-terminated JSON object per frame,
+including `v:2`, within the bootstrap byte and parser limits. Requests and
+callbacks use **separate directions and roles**:
+
+| Direction | Frame fields besides `v` and `kind` |
+| --- | --- |
+| Controller → Core `request` | exact `connection` from `ready`, strictly increasing positive safe integer `id`, negotiated `op`, object `body` |
+| Core → controller `reply` | same `id`, numeric HTTP-style `status`, object `body` |
+| Core → callback peer `callback` | positive safe integer `id`, negotiated `op`, fresh 32-hex `challenge`, object `body` |
+| Callback peer → Core `result` | matching `id`, exact `challenge`, object `body` |
+| Core → callback peer `cancel` | `id` of abandoned call; no retry or rollback implied |
+
+Each controller has a single synchronous owner, eight queued requests,
+eight live session slots and 32 run admissions. Callbacks allow eight pending
+requests, 16 buffered output frames, at most five seconds per callback and
+three seconds per write. Frames for abandoned callback IDs cannot settle
+new work. Malformed envelopes, lost transport, overload or expiry terminate
+the binding. The disconnect watcher independently revokes the controller
+while a dispatch is blocked. All bindings expire after ten minutes; receipts
+are in memory for this activation only. No reconnect replay across server
+processes. Never blindly retry an interrupted mutation.
+
+### Controller operations
+
+Append `.v1` to each operation below. Bodies reject extra keys; a `session`,
+`run` or `operation_id` in the envelope body uses the same bounded label
+alphabet as the principal. The operation ID is caller-chosen, independent of
+`id`, and required for every mutation. The adapter constructs the target
+from the binding and validated IDs. It accepts neither HTTP paths nor
+headers from the peer. The [scoped rules](07-extension-control.md#5-experimental-scoped-adapter-opt-in-memory-default-optional-durable-receipts)
+govern authority, normalized receipts, quotas, run ownership and errors.
+
+| Operation | Required body fields |
+| --- | --- |
+| `session.create` | `operation_id`, `args:{provider,model}` |
+| `session.restore` | `session`, `operation_id`, `args:{provider,model}` |
+| `session.list` | none |
+| `session.inspect` | `session` |
+| `session.history` | `session`, unsigned `after` |
+| `history.rewind` | `session`, `operation_id`, unsigned `target`, `revision`, `head`; requires indexed history, `session.inspect.v1` and `session.history.v1` |
+| `session.close` | `session`, `operation_id` |
+| `receipt.read` | `session`, `generation`, `operation_id` |
+| `run.submit` | `session`, `operation_id`, `args:{input,profile?}` |
+| `queue.add` | same plus `args.submission_id`; requires `run.submit.v1` |
+| `run.steer` | same plus `args.submission_id` and `args.run` |
+| `run.cancel` | `session`, `run`, `operation_id` |
+| `run.snapshot`, `run.observe` | `session`, `run` |
+
+`args` after translation must fit 65,536 bytes. The adapter alone sets
+`delivery`. `run.observe.v1` pulls the next independent projected event
+(`state:"event"` and `event`), `idle` after an empty wait, or `gap` requiring
+snapshot recovery. `run.lifecycle.v1` adds projected lifecycle facts and
+requires `run.observe.v1`; it is not independently callable. No operator
+stream is consumed. Controller, approval, composition, tool/backend and
+provider identities must never be combined to fit an offer limit.
+
+### Callback and operator actions
+
+* [Profile, context, Skill and review](../tasks/evidence/26j-composition.md)
+  share the composition role. Each authority needs its own capability.
+  The scoped controller and profile provider are separate bindings.
+* [Delegated decisions](../tasks/evidence/26j-approval.md) apply only to
+  operator sessions requiring a decision, never to scoped submissions.
+* [Provider and tool ports](../tasks/evidence/26j-ports.md) require separate
+  bindings. External tools require a Strict local project at startup and
+  replace the local tool set, including helpers and plugins, for this launch.
+  They cannot substitute for a requested Container. The execution report
+  identifies the external backend, not a local permission mode.
+* [Tracked writes, history and supervisor operations](../tasks/evidence/26j-tasks.md)
+  specify the exclusive tracked backend, `checkpoint.capture.v1` and
+  `checkpoint.restore.v1` callbacks, and the two authenticated operator-only
+  POST actions. A callback response or controller request cannot authorize
+  restore or transfer.
 
 ## Candidate policy values
 
@@ -376,10 +559,9 @@ Host tools retain the explicit `ToolAccess` classification assigned by the
 host, require an enabled tools mode (the mode cannot later switch to disabled),
 and report `execution.backend: "external"` with null `permission_mode` and the
 required bounded `backend_id` in the session execution report. Plugin v2,
-workspace configuration, CLI flags and MCP cannot call these installation
-points or promote themselves to those trust levels. The bundled CLI keeps its
-configured providers and built-in tools unless a host embeds the server and
-installs these ports.
+workspace configuration and MCP cannot call these installation points or
+promote themselves to those trust levels. The dedicated Unix peer launcher
+acts as the trusted embedding host only on explicit operator selection.
 
 Side questions recheck the runtime's live authority before provider dispatch
 and delivery, and refuse when composer-installed model gates cannot be

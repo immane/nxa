@@ -54,6 +54,28 @@ run `cargo test --locked --offline -p nxa-headless --test peer`, then
 multicall. The latter keeps input open across a partial frame to check the
 callback deadline. No model, workspace or extension credentials are needed.
 
+For the separate [saved revision profile](contracts/08-peer-negotiation.md#private-saved-revision-read),
+run `python3 -B scripts/check-peer-history.py /absolute/path/to/nxa EXPECTED_SHA256`
+with the recorded signed **payload** digest for each build. The script checks
+the digest before each launch and uses disposable revision-6 index fixtures.
+It covers capability isolation, callback veto, cancellation, mismatched and
+changing bindings, replay, disconnect and partial-frame timeout.
+
+For the Unix [runtime peer](contracts/08-peer-negotiation.md#dedicated-runtime-peer),
+run `cargo test --release --locked --offline -p nxa-server --lib server::peer`,
+the independent-host unit tests
+`python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v`,
+and the fixture driver `python3 -B extensions/reference-host/host.py target/debug/nxa`
+after building the multicall. The driver uses disposable projects, copy-only
+role executables, deterministic JSON fixtures, a loopback mock and simulated
+storage in the reference backend process. `--digest SHA256` verifies the
+candidate before each launch; 26J.5 uses it for the signed candidate pin.
+`python3 -B scripts/check-runtime-peer.py` is a compatibility entry point for
+the same driver. On macOS, build with
+`cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
+and append `--transfer` to exercise a supervised local Development command,
+transfer replay and operator stop.
+
 Command-plugin regressions cover v1 positional arguments, v2 schema validation
 and complete approval previews, literal JSON stdin, concurrent input/output,
 deadline handling, and catalog import/revocation. Run the focused Rust tests

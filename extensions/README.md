@@ -9,6 +9,9 @@ for nxa. Installation and activation are explicit.
   recipes, policy checks and packaging for the trusted Container companion. The
   Rust implementation lives in [`nxa-container`](../crates/nxa-container).
   Release builds still include the integrated backend; the companion is opt-in.
+- [`reference-host/`](reference-host/README.md) — independent standard-library
+  reference peer and deterministic fixtures for Task 26J's dedicated runtime
+  profile. It is a test host, not the Task 27 production host.
 - [`apps/goal/`](apps/goal/README.md) — reference Goal host and policy,
   deterministic evidence/verifier helpers, pinned local distribution and Node
   tests. This is the reference application for

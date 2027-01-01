@@ -7,6 +7,23 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J.2 — one-shot saved revision read
+
+Local macOS arm64 build of the [first peer read](tasks/evidence/26j-connection.md)
+on `6fd30080` plus the working-tree changes, using both standard
+Container-inclusive feature sets, the same local Swift overlay and esbuild
+as 26E–I. Both apps passed strict signature checks.
+
+| Variant | Signed payload | Repacked DMG | Change from 26E–I | Strict gate |
+| --- | ---: | ---: | ---: | --- |
+| Full | 4,524,176 B | 1,476,890 B | +2,576 B | Rejected; must save at least 2,331 B |
+| Core/Server-minimal | 3,273,776 B | 1,078,186 B | +1,628 B | Passed; 396,374 B below limit |
+
+Full is 56,890 B above the planning target. The packager discarded its
+oversized image before verification. No Full DMG digest or mounted result
+exists for this checkpoint. See the linked evidence for payload digests,
+the verified minimal image digest and the scope of the tests.
+
 ## Task 26E–G — integrated size gate (failed)
 
 An isolated `git archive ad06fbd8` using the 26D arm64 packaging settings
