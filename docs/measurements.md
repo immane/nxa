@@ -7,6 +7,61 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — SSE state and basic register allocation
+
+Local macOS arm64 on `fce72fb7` plus the fourth size trial, outputs under
+`dist/26j-four.OnDUlO`. Used the [candidate procedure](tasks/evidence/26j-candidate.md)
+with `--variant full` and `--variant core-minimal`, repeating both with
+`--measurement-no-container`. All four builds retain `session-tasks-internal`
+and panic unwinding. The Provider now parses live Chat SSE records once,
+keeps open state with each Messages block and tracks at most 16 streamed
+tool argument buffers for Responses and Messages.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs same features on `fce72fb7` |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,738,672 B | `e2afee5bdf22830783454c3649151d82847f2880cc4896bfafe32ecb1d66cdcb` | 1,515,038 B | −39,312 B |
+| Core/Server-minimal | 3,504,720 B | `0fce9a7d17f6b10299736d22a2965c3656ea141e4fe174b489d55cbc42dcaad0` | 1,115,378 B | −33,436 B |
+| Full without Container | 4,573,968 B | `d2f6868a1a5040cf3d67527d12f6a4fb8d1afa18a742dea1c8b38bc847932c82` | 1,468,526 B | −36,020 B |
+| Core/Server-minimal without Container | 3,356,432 B | `73e5ddb0965a0b871d1771ad1b5a1efc8a16305a012a754f2d848dbf11074899` | 1,067,234 B | −30,792 B |
+
+Before the SSE changes, `--regalloc=basic` at final link grew the signed
+no-Container Full payload from 4,557,600 to 4,590,480 B but reduced the sum
+of its separately compressed sections from 1,412,796 to 1,378,496 B.
+Three warm batches of 50 direct `headless --stdio` launches per binary
+gave spawn-to-ready medians of 4.50–5.38 ms before and 4.94–6.10 ms after
+on a busy machine. These samples do not establish throughput equivalence.
+
+Default Full was rejected before verification and needs another **40,479 B**.
+The other three images passed `hdiutil verify`. DMG SHA-256:
+
+- Default minimal: `00e3e66487c314c33bfd12c59cb2ae52a9c5efe64bdbe000cc300304828ee38a`
+- Full without Container: `35d444b59af1158667c1971feccb3c0a072c7202ddaca3777088691a9ade5d7b`
+- Minimal without Container: `2e874b2dbaa93087a50ab929d692f46e39cce89fb60d73c8a59265b21397e890`
+
+The no-Container Full image passed `scripts/check-macos-dmg.sh` including
+mount, signatures and offline workflows. Both no-Container payloads explicitly
+refused `--execution container` in Server and Headless. This is size evidence,
+not a public Container replacement or a default release pass.
+All four payloads passed transport, 16 history cases each, paired variant
+checks and all 25 reference host scenarios. Initial host runs reset during
+provider execution or timed out in `limits`. The prior round's Full also
+timed out in `limits`; fresh Python scripts timed out after 25 seconds in
+both temp and `dist/`. Once script startup recovered, the full matrix and
+51 TypeScript/Goal tests passed without changing the binaries or timeouts.
+With the five final-link LLVM settings in target `RUSTFLAGS`, the
+`release-package` panic filters passed 2 runtime and 8 TUI tests and the
+`provider_openai` SSE filter passed 22 tests, including interleaved sparse
+Messages tool indices.
+
+Separate size probe: rebuilding minimal with `--no-default-features` and
+neither capability, then re-signing and repacking the same minimal bundle,
+gave a 3,241,024 B payload (`4bb6e6b7b4066d34722ca5a21cdd8c62266dc13c204cfd36f8c5300373c38970`)
+and verified 1,035,974 B DMG (`6eb6072f9d6db12a8169b83bcd08038d1f04dc42b637b4955df9eea2bfb64ab6`).
+This is below 1 MiB but needs another 35,975 B for strictly under 1 MB.
+Transport, history and variant checks passed; the reference host's final
+`--transfer` scenario received HTTP 403 because foreground transfer requires
+`session-tasks-internal`. This probe cannot replace the tested minimal build.
+
 ## Task 26J — sorting, peer JSON and final-link tuning
 
 Local macOS arm64 on `2fb920db` plus the third size trial, using the

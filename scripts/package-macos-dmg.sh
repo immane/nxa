@@ -103,8 +103,9 @@ fi
 # Repeated ARM64 instruction sequences compress better in ULMO than the
 # smaller executable produced by outlining. Let LLVM encode frames using
 # Rust's panic personality in Mach-O compact unwind too; unrepresentable
-# frames still fall back to DWARF. The scheduler and inlining settings were
-# measured on the compressed payload; recheck them when updating LLVM.
+# frames still fall back to DWARF. Basic register allocation grew the raw
+# executable but reduced the compressed image. Recheck these settings on
+# LLVM updates.
 # Match the launcher and Info.plist. Targeting macOS 13 also reduces the
 # compressed size of the bundled multicall executable.
 # The measurement variant changes only the feature set; keep every other input matched.
@@ -122,6 +123,7 @@ MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
   -- -C llvm-args=--enable-machine-outliner=never \
      -C llvm-args=--emit-compact-unwind-non-canonical=true \
      -C llvm-args=--enable-misched=false \
+     -C llvm-args=--regalloc=basic \
      -C llvm-args=--inline-threshold=5
 printf 'variant=%s\nfeatures=%s\n' "$VARIANT" "$PACKAGE_FEATURES" \
   > "$OUT/package-variant.txt"

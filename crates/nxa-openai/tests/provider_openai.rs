@@ -975,6 +975,42 @@ fn messages_sse_rejects_invalid_delta_fields_and_block_types() {
 }
 
 #[test]
+fn messages_sse_pairs_interleaved_arguments_by_sparse_block_index() {
+    let body = concat!(
+        "data: {\"type\":\"content_block_start\",\"index\":99,\"content_block\":{\"type\":\"tool_use\",\"id\":\"second\",\"name\":\"host_read\",\"input\":{}}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"first\",\"name\":\"host_read\",\"input\":{}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a\\\"}\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":99,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"b\\\"}\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":99}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+    let (base, _) = serve_raw(&sse_head(body.len()), body);
+    let adapter = OpenAiProvider::new_for_protocol(
+        &base,
+        present_credential(),
+        "model",
+        nxa_config::ProtocolKind::AnthropicMessages,
+    )
+    .unwrap();
+    let events = adapter.stream(&base_request(), &live_context());
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::ToolCallReady(call) => {
+                Some((call.provider_ref(), call.arguments_json()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [("first", r#"{"path":"a"}"#), ("second", r#"{"path":"b"}"#)]
+    );
+}
+
+#[test]
 fn messages_sse_rejects_repeated_starts_stops_and_post_stop_deltas() {
     let start = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu-1\",\"name\":\"host_read\",\"input\":{}}}\n\n";
     let stop = "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n";

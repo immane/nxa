@@ -1,7 +1,7 @@
 //! OpenAI-compatible chat completions adapter over blocking std sockets,
 //! with streaming SSE parsing and platform-specific verified TLS.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(not(any(
@@ -2766,7 +2766,11 @@ struct SseApplied {
 /// early chunk joins arguments that arrive later, so split servers parse;
 /// a structurally unusable candidate still fails at finalization, never
 /// dispatches partially.
-fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<ProviderEvent>> {
+fn apply_sse_data(
+    acc: &mut SseAccum,
+    payload: &str,
+    live: bool,
+) -> Result<SseApplied, Vec<ProviderEvent>> {
     let invalid = || {
         vec![provider_error(
             ErrorCategory::Protocol,
@@ -2774,6 +2778,29 @@ fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<P
         )]
     };
     let chunk: Value = serde_json::from_str(payload).map_err(|_| invalid())?;
+    let choice = chunk
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first());
+    let calls = choice
+        .and_then(|choice| choice.get("delta"))
+        .and_then(|delta| delta.get("tool_calls"))
+        .and_then(Value::as_array);
+    if live && let Some(calls) = calls {
+        // Check the whole record before admitting any provisional output.
+        let mut new_indices = Vec::new();
+        for call in calls {
+            if let Some(index) = call.get("index").and_then(Value::as_u64)
+                && !acc.fragments.contains_key(&index)
+                && !new_indices.contains(&index)
+            {
+                if acc.fragments.len() + new_indices.len() >= MAX_SSE_TOOL_IDENTITIES {
+                    return Err(too_many_tool_identities());
+                }
+                new_indices.push(index);
+            }
+        }
+    }
     let usage = usage_of(&chunk);
     if chunk.get("usage").is_some() {
         if usage.0.is_some() {
@@ -2794,11 +2821,7 @@ fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<P
         reasoning: String::new(),
         usage_present: chunk.get("usage").is_some(),
     };
-    let Some(choice) = chunk
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|choices| choices.first())
-    else {
+    let Some(choice) = choice else {
         return Ok(applied);
     };
     if !acc.reason.is_empty() {
@@ -2850,7 +2873,7 @@ fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<P
         acc.reasoning.push_str(trace);
         applied.reasoning.push_str(trace);
     }
-    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+    if let Some(calls) = calls {
         for call in calls {
             let index = call.get("index").and_then(Value::as_u64).ok_or_else(|| {
                 vec![provider_error(
@@ -2990,11 +3013,16 @@ fn finalize_sse(acc: &SseAccum, recover_missing_tool_id: bool) -> Vec<ProviderEv
     }
 }
 
-#[derive(Default)]
-struct ProtocolCall {
-    id: String,
-    name: String,
-    arguments: String,
+fn too_many_tool_identities() -> Vec<ProviderEvent> {
+    vec![provider_error(
+        ErrorCategory::ResourceLimit,
+        "provider response has too many tool identities",
+    )]
+}
+
+struct MessageBlock {
+    value: Value,
+    open: bool,
 }
 
 /// Bounded event accumulator for the Responses and Messages SSE dialects.
@@ -3006,9 +3034,10 @@ struct ProtocolSseLive {
     buf: Vec<u8>,
     raw_bytes: usize,
     records: usize,
-    calls: BTreeMap<u64, ProtocolCall>,
-    blocks: BTreeMap<u64, Value>,
-    open_blocks: BTreeSet<u64>,
+    // Only streamed arguments count toward the response budget. The terminal
+    // Responses object or Messages block supplies the authoritative identity.
+    calls: Vec<(u64, String)>,
+    blocks: BTreeMap<u64, MessageBlock>,
     response_text: String,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
@@ -3018,6 +3047,21 @@ struct ProtocolSseLive {
 }
 
 impl ProtocolSseLive {
+    fn arguments(&mut self, index: u64) -> Result<&mut String, Vec<ProviderEvent>> {
+        let slot = match self.calls.iter().position(|(key, _)| *key == index) {
+            Some(slot) => slot,
+            None => {
+                let slot = self.calls.len();
+                if slot >= MAX_SSE_TOOL_IDENTITIES {
+                    return Err(too_many_tool_identities());
+                }
+                self.calls.push((index, String::new()));
+                slot
+            }
+        };
+        Ok(&mut self.calls[slot].1)
+    }
+
     fn new(chunked: bool, protocol: ProtocolKind) -> Self {
         Self {
             protocol,
@@ -3025,9 +3069,8 @@ impl ProtocolSseLive {
             buf: Vec::new(),
             raw_bytes: 0,
             records: 0,
-            calls: BTreeMap::new(),
+            calls: Vec::new(),
             blocks: BTreeMap::new(),
-            open_blocks: BTreeSet::new(),
             response_text: String::new(),
             input_tokens: None,
             output_tokens: None,
@@ -3116,42 +3159,19 @@ impl ProtocolSseLive {
                             if let (Some(index), Some(item)) = (index, item)
                                 && item.get("type").and_then(Value::as_str) == Some("function_call")
                             {
-                                let call = self.calls.entry(index).or_default();
-                                call.id = item
-                                    .get("call_id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_owned();
-                                call.name = item
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_owned();
-                                call.arguments = item
+                                *self.arguments(index)? = item
                                     .get("arguments")
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_owned();
-                                if self.calls.len() > MAX_SSE_TOOL_IDENTITIES {
-                                    return Err(vec![provider_error(
-                                        ErrorCategory::ResourceLimit,
-                                        "provider response has too many tool identities",
-                                    )]);
-                                }
                             }
                         }
                         "response.function_call_arguments.delta" => {
                             let index = event.get("output_index").and_then(Value::as_u64);
                             if let Some(index) = index {
-                                let call = self.calls.entry(index).or_default();
+                                let arguments = self.arguments(index)?;
                                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                                    call.arguments.push_str(delta);
-                                }
-                                if self.calls.len() > MAX_SSE_TOOL_IDENTITIES {
-                                    return Err(vec![provider_error(
-                                        ErrorCategory::ResourceLimit,
-                                        "provider response has too many tool identities",
-                                    )]);
+                                    arguments.push_str(delta);
                                 }
                             }
                         }
@@ -3204,7 +3224,6 @@ impl ProtocolSseLive {
                                     "provider content block index is repeated",
                                 )]);
                             }
-                            let block = block.clone();
                             if matches!(
                                 block.get("type").and_then(Value::as_str),
                                 Some("thinking" | "redacted_thinking")
@@ -3214,26 +3233,17 @@ impl ProtocolSseLive {
                                     "Messages thinking blocks cannot be replayed faithfully",
                                 )]);
                             }
-                            self.open_blocks.insert(index);
-                            if block.get("type").and_then(Value::as_str) == Some("text") {
-                                self.blocks.insert(index, json!({"type":"text","text":""}));
-                            } else if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                            let value = if block.get("type").and_then(Value::as_str) == Some("text")
                             {
-                                let call = self.calls.entry(index).or_default();
-                                call.id = block
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_owned();
-                                call.name = block
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_owned();
-                                self.blocks.insert(index, block);
+                                json!({"type":"text","text":""})
                             } else {
-                                self.blocks.insert(index, block);
-                            }
+                                if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                                    self.arguments(index)?;
+                                }
+                                block.clone()
+                            };
+                            self.blocks
+                                .insert(index, MessageBlock { value, open: true });
                         }
                         "content_block_delta" => {
                             let (Some(index), Some(delta)) = (
@@ -3245,19 +3255,21 @@ impl ProtocolSseLive {
                                     "provider content block delta is invalid",
                                 )]);
                             };
-                            if !self.open_blocks.contains(&index) {
+                            let Some(block) =
+                                self.blocks.get_mut(&index).filter(|block| block.open)
+                            else {
                                 return Err(vec![provider_error(
                                     ErrorCategory::Protocol,
                                     "provider content block delta has no open block",
                                 )]);
-                            }
+                            };
                             let invalid_delta = || {
                                 vec![provider_error(
                                     ErrorCategory::Protocol,
                                     "provider content block delta does not match its block or has invalid fields",
                                 )]
                             };
-                            let block = self.blocks.get_mut(&index).ok_or_else(invalid_delta)?;
+                            let block = &mut block.value;
                             match (
                                 block.get("type").and_then(Value::as_str),
                                 delta.get("type").and_then(Value::as_str),
@@ -3282,9 +3294,10 @@ impl ProtocolSseLive {
                                         .and_then(Value::as_str)
                                         .ok_or_else(invalid_delta)?;
                                     self.calls
-                                        .get_mut(&index)
+                                        .iter_mut()
+                                        .find(|(key, _)| *key == index)
                                         .ok_or_else(invalid_delta)?
-                                        .arguments
+                                        .1
                                         .push_str(text);
                                 }
                                 _ => return Err(invalid_delta()),
@@ -3297,12 +3310,15 @@ impl ProtocolSseLive {
                                     "provider content block stop is invalid",
                                 )]);
                             };
-                            if !self.open_blocks.remove(&index) {
+                            let Some(block) =
+                                self.blocks.get_mut(&index).filter(|block| block.open)
+                            else {
                                 return Err(vec![provider_error(
                                     ErrorCategory::Protocol,
                                     "provider content block stop has no open block",
                                 )]);
-                            }
+                            };
+                            block.open = false;
                         }
                         "message_delta" => {
                             self.stop_reason = event
@@ -3326,7 +3342,7 @@ impl ProtocolSseLive {
                             }
                         }
                         "message_stop" => {
-                            if !self.open_blocks.is_empty() {
+                            if self.blocks.values().any(|block| block.open) {
                                 return Err(vec![provider_error(
                                     ErrorCategory::Protocol,
                                     "provider message ended with open content blocks",
@@ -3342,19 +3358,13 @@ impl ProtocolSseLive {
                         }
                         _ => {}
                     }
-                    if self.calls.len() > MAX_SSE_TOOL_IDENTITIES {
-                        return Err(vec![provider_error(
-                            ErrorCategory::ResourceLimit,
-                            "provider response has too many tool identities",
-                        )]);
-                    }
                 }
                 ProtocolKind::ChatCompletions => unreachable!(),
             }
             let content_bytes = self.response_text.len().saturating_add(
                 self.calls
-                    .values()
-                    .map(|call| call.arguments.len())
+                    .iter()
+                    .map(|(_, arguments)| arguments.len())
                     .sum::<usize>(),
             );
             if content_bytes > MAX_RESPONSE_BYTES {
@@ -3364,14 +3374,15 @@ impl ProtocolSseLive {
         Ok(None)
     }
 
-    fn finish_anthropic(&self) -> Vec<ProviderEvent> {
+    fn finish_anthropic(&mut self) -> Vec<ProviderEvent> {
         let mut content = Vec::new();
-        for (index, mut block) in self.blocks.clone() {
+        for (index, entry) in std::mem::take(&mut self.blocks) {
+            let mut block = entry.value;
             if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && let Some(call) = self.calls.get(&index)
-                && !call.arguments.is_empty()
+                && let Some((_, arguments)) = self.calls.iter().find(|(key, _)| *key == index)
+                && !arguments.is_empty()
             {
-                let Ok(input) = serde_json::from_str::<Value>(&call.arguments) else {
+                let Ok(input) = serde_json::from_str::<Value>(arguments) else {
                     return vec![provider_error(
                         ErrorCategory::Protocol,
                         "provider tool arguments are invalid",
@@ -3745,34 +3756,7 @@ impl SseLive {
                     "provider response has too many stream records",
                 )]);
             }
-            if let Ok(chunk) = serde_json::from_str::<Value>(payload)
-                && let Some(calls) = chunk
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|choices| choices.first())
-                    .and_then(|choice| choice.get("delta"))
-                    .and_then(|delta| delta.get("tool_calls"))
-                    .and_then(Value::as_array)
-            {
-                let mut new_indices = HashSet::new();
-                for call in calls {
-                    let Some(index) = call.get("index").and_then(Value::as_u64) else {
-                        continue;
-                    };
-                    if !self.acc.fragments.contains_key(&index) {
-                        new_indices.insert(index);
-                    }
-                    if self.acc.fragments.len().saturating_add(new_indices.len())
-                        > MAX_SSE_TOOL_IDENTITIES
-                    {
-                        return Err(vec![provider_error(
-                            ErrorCategory::ResourceLimit,
-                            "provider response has too many tool identities",
-                        )]);
-                    }
-                }
-            }
-            let applied = apply_sse_data(&mut self.acc, payload)?;
+            let applied = apply_sse_data(&mut self.acc, payload, true)?;
             if !applied.content.is_empty() {
                 sink(ProviderEvent::TextDelta {
                     item_key: "item-0".to_owned(),
@@ -4620,7 +4604,7 @@ fn events_for_sse(body: &[u8], recover_missing_tool_id: bool) -> Vec<ProviderEve
         if payload.is_empty() {
             continue;
         }
-        if let Err(failure) = apply_sse_data(&mut acc, payload) {
+        if let Err(failure) = apply_sse_data(&mut acc, payload, false) {
             return failure;
         }
     }
