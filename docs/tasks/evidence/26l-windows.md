@@ -69,7 +69,7 @@ These suites are not part of the documented Windows matrix, but were run and
 are recorded here as unresolved platform-fixture failures:
 
 - `nxa-tui --lib` (with `HOME=%USERPROFILE%`): 487 passed, 6 failed, 9 ignored.
-  - Five fixtures persist path-based configuration with `nxa_config::save`;
+  - Four fixtures persist path-based configuration with `nxa_config::save`;
     Windows intentionally exposes only the managed `WindowsConfigStore`, and
     `write_atomic` fails closed on Windows (`terminal_outcome_records...`,
     `stdio_run_models...`, `older_stdio_child_without_config_capability...`,

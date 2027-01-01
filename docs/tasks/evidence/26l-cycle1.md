@@ -1,9 +1,10 @@
 # Task 26L — Cycle 1 fixes and independent review
 
 **Status:** Cycle 1 (26L.0–L.3) implementation and local verification complete;
-uncommitted changes on baseline `93afc7a6` (2027-01-02). This is not 26L
-acceptance: the final candidate rebuild, platform regressions, signed artifacts,
-size gates and full 26L review remain in Cycle 2.
+changes committed as `7f2d3eb3` on baseline `93afc7a6` (2027-01-02). This is not
+26L acceptance: the final candidate rebuild, platform regressions, signed
+artifacts, size gates and full 26L review are recorded in Cycle 2 evidence
+(`26l-candidate.md`, `26l-regression.md`, `26l-linux.md`, `26l-windows.md`).
 
 ## Baseline and scope
 
@@ -95,11 +96,11 @@ Logs: local `dist/26l-cycle1/verify.log` (ignored by Git). All exited 0:
   transcripts. It does **not** protect the bearer from a deliberate same-user
   read: the server process still holds it in its environment, so an
   Unrestricted command running as the same user can read the parent environment
-  (`/proc/$PPID/environ` on Linux; `ps -E` / `KERN_PROCARGS2` on macOS, to be
-  confirmed in the Cycle 2 Linux/macOS checks). Provider API-key variables
-  passed through the environment remain inherited by native children by
-  design. Unrestricted therefore still deliberately allows broad OS-user
-  access; record that boundary in Cycle 2.
+  (`/proc/$PPID/environ` on Linux, expected readable; the same-user
+  `ps -E`/`KERN_PROCARGS2` path on macOS was not tested in 26L). Provider
+  API-key variables passed through the environment remain inherited by native
+  children by design. Unrestricted therefore still deliberately allows broad
+  OS-user access; this boundary is recorded in `26l-candidate.md`.
 - The existing 26J/26K historical evidence remains for their pinned candidate;
   the new `unrestricted-env` scenario and strengthened external-profile fixture
   require rebuilding, repinning and rerunning the matrix in 26L Cycle 2 on the

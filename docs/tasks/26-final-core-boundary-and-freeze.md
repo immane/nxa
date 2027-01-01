@@ -395,7 +395,7 @@ and fixtures in the contracts before freezing them.
 | Feature variants | Core/Server minimal starts and serves CLI, headless and API. Full keeps all surfaces in one multicall binary. Disabled components fail explicitly; App requires Web; each variant publishes its own signed digest. |
 | Optional bundled host | Prove the launcher can discover and start a reference peer from an explicit trusted bundle location on demand, without searching the workspace or `PATH`. With no peer installed, Core starts and runs independently. |
 
-- [ ] **26L — Regression and size.** Follow [testing](../testing.md).
+- [x] **26L — Regression and size.** Follow [testing](../testing.md).
   Verify absent, stalled, crashing, malformed and revoked peers, interrupted
   callbacks, slow readers and incompatible versions. Check existing clients,
   standalone coding workflows, supported platform release checks and mounted
@@ -414,6 +414,15 @@ and fixtures in the contracts before freezing them.
   native-command environments; resolve it with a regression test. Address the
   other non-blocking 26J review findings carried into 26L in the
   [accepted default-package candidate](evidence/26j-default-candidate.md#final-security-and-permissions-review).
+  Accepted for code/task purposes at `64a35c3f`: [26l-candidate.md](evidence/26l-candidate.md)
+  records the final macOS Full/minimal signed artifacts (1,443,242 B and
+  1,046,042 B DMGs, both within the strict gate), mounted-image checks, disabled
+  variant probes, 26-scenario pinned-digest matrix and 26M residual scope;
+  [26l-regression.md](evidence/26l-regression.md), [26l-linux.md](evidence/26l-linux.md)
+  and [26l-windows.md](evidence/26l-windows.md) record peer/client modes,
+  Linux VM (no-bwrap Unrestricted + bwrap release/sandbox suite) and Windows
+  native/portable verification. Independent Opus 5.5 review passed with
+  evidence conditions closed in the candidate record. 26M remains open.
 - [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates,
   including 26J review condition C3.
   Record the capability matrix, compatibility fixtures, ownership, migration

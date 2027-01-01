@@ -1,10 +1,12 @@
 # Task 26L.6 — Linux VM cross-platform verification
 
-**Status:** Linux verification completed on an isolated KVM Linux VM at source
-baseline `dd1364d1b93e178c2515d225025938ec17e1f158` (2027-01-02). The
-Unrestricted-mode checks ran with **no sandbox helpers installed**; the
-sandboxed Development/Strict and release workflows ran after installing
-`bubblewrap` 0.11.1. No product source changes were needed for Linux.
+**Status:** Linux runtime verification completed on an isolated KVM Linux VM
+against payload `7e94c18f…` from source `dd1364d1…` (2027-01-02); the final
+clean `64a35c3f` archive contains the identical payload hash and is recorded
+in [26l-candidate.md](26l-candidate.md#final-artifacts). The Unrestricted-mode
+checks ran with **no sandbox helpers installed**; the sandboxed
+Development/Strict and release workflows ran after installing `bubblewrap`
+0.11.1. No product source changes were needed for Linux.
 
 ## Environment and artifact
 
@@ -103,9 +105,10 @@ These were test-harness issues, not product defects:
    Unrestricted VM coverage.
 
 The modified `host.py`, `transfer.json` and new `check-linux-unrestricted.py`
-are part of the accompanying 26L working changes (not present in archive
-`dd1364d1`; runtime re-tests above used the source checkout harness against
-the installed `dd1364d1` payload).
+are committed in `64a35c3f`; the exact file hashes run on the VM match that
+commit (`host.py` `c356bed3…`, `transfer.json` `76b420ca…`). Runtime Linux
+re-tests above used that source checkout harness against the installed payload
+(`7e94c18f…`, identical in the `dd1364d1` and `64a35c3f` archives).
 
 ## Coverage boundary and remaining work
 
@@ -114,8 +117,21 @@ the installed `dd1364d1` payload).
 - Web browser GUI and container backend were not exercised on Linux; Web Node
   tests ran on macOS. Linux peer/protocol and TUI/CLI/Server/Headless/Unrestricted
   checks done here passed.
-- Linux final candidate digest/size gate belongs to 26L.7–L.8; no signed
-  Linux release artifact is claimed here.
-- Windows native verification is in [26l-windows.md](26l-windows.md); macOS
-  mounted minimal image, disabled release variant surfaces, final candidate
-  matrix/pin/signing and 26M freeze remain open.
+- Linux final archive and pinned-digest verification are recorded in
+  [26l-candidate.md](26l-candidate.md#final-artifacts) (archive
+  `a756d1b0…`, 2,593,984 B, clean source `64a35c3f`, payload `7e94c18f…`).
+- Windows native verification is in [26l-windows.md](26l-windows.md); the final
+  macOS candidate, mounted minimal image, disabled release variant surfaces,
+  26M signing/freeze remain in [26l-candidate.md](26l-candidate.md) and 26M.
+
+## Development sandbox environment isolation
+
+`python3 -B scripts/check-development-env.py <payload>` passed on Linux as
+ordinary user `nxa` (and on macOS with the Full candidate): under explicit
+Development mode, the `host_exec /usr/bin/env` tool finished `Succeeded` and
+returned real `PATH=…` output while `TEST_OPERATOR` and
+`NXA_DEVELOPMENT_MARKER` were absent. The script verifies marker absence plus
+positive real env output, not the complete environment variable set. (The
+initial probe passed on Linux; the hardened `PATH`/tool-success assertion was
+rerun on macOS PASS and its Linux post-review rerun was blocked by the VM SSH
+connection closing; see `26l-candidate.md` review note.)
