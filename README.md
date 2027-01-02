@@ -45,14 +45,17 @@ checks. In the terminal, press **Tab** to switch between **Plan** and
 edits or commands. The same Rust runtime powers both interfaces and the
 desktop apps.
 
-**[v0.6.1-beta is the latest published release](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).**
-The **0.7.0-beta.0** line is the current beta/prerelease under Task 26: it adds
-the frozen core and extension boundary, the three local permission modes
-(Strict, Development and operator-selected Unrestricted), and the 0.7 beta
-package matrix; no stable `0.7.0` release is planned. On macOS and Linux, you
-can inspect a project, edit multiple files, run checks, and fix failures
-without installing Docker, plugins, or an SDK. Upgrading from v0.6.0-beta keeps
-your configuration, saved revision-6 sessions, and plugin grants.
+**[v0.7.0-beta.0 is the published Task 26 beta/prerelease](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
+It adds the frozen core and extension boundary, the three local permission
+modes (Strict, Development and operator-selected Unrestricted), and the 0.7
+beta package matrix; no stable `0.7.0` release is planned. GitHub Latest
+remains `v0.6.1-beta` (non-prerelease), so the default curl/PowerShell
+installer continues to fetch `v0.6.1-beta`; download `v0.7.0-beta.0` from its
+release page or install via Homebrew. On macOS and Linux, you can inspect a
+project, edit multiple files, run checks, and fix failures without installing
+Docker, plugins, or an SDK. Upgrading from v0.6.0-beta keeps your
+configuration, saved revision-6 sessions, and plugin grants. See the
+[v0.7.0-beta.0 release notes](docs/releases/v0.7.0-beta.0.md).
 
 > **Windows Beta:** Native Windows x64 is still a restricted Beta: TUI and
 > Headless sessions are read/list only, and the desktop/Windows Beta Server adds
@@ -145,7 +148,7 @@ flowchart TB
 
 | Measurement | Result |
 | --- | --- |
-| [Task 26 Full DMG beta verification](docs/tasks/evidence/26m-prerequisites.md) | **1,443,238 bytes** — the App, Web client, server, CLI, and TUI fit on a 1.44 MB floppy, 31,322 bytes below the strict gate. Only the Full DMG is size-gated. |
+| [Task 26 Full DMG beta verification](docs/tasks/evidence/26m-release.md) | **1,436,998 bytes** — the App, Web client, server, CLI, and TUI fit on a 1.44 MB floppy, 37,562 bytes below the strict gate. Only the Full DMG is size-gated. |
 | [Local server, 0.6.0-beta candidate measurement](docs/measurements.md#task-25-combined-macos-builds) | **18.5 ms** median from launch to the first successful health check over seven starts · **7.53 MiB** median idle RSS. No model provider was configured. |
 | [Warm terminal startup, M0 reference builds](docs/tasks/04-m0-gates.md) | **12.4 ms** on Linux x86_64 · **32.3 ms** on macOS arm64. Median time to first input response over 30 launches per host, excluding model latency. |
 | TUI + Headless after 10 turns in a local Playground VM | **3.35 MiB** proportional set size (PSS) · **7.63 MiB** summed resident set size (RSS). |
@@ -243,14 +246,17 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Get started
 
-**Upgrading?** Read the [v0.6.1-beta release notes](docs/releases/v0.6.1-beta.md)
-(latest published release). Existing revision-6 sessions, configuration and
+**Upgrading?** Read the [v0.7.0-beta.0 release notes](docs/releases/v0.7.0-beta.0.md)
+for the 0.7 beta and the [v0.6.1-beta notes](docs/releases/v0.6.1-beta.md) for
+the GitHub Latest channel. Existing revision-6 sessions, configuration and
 plugin grants remain compatible from v0.6.0-beta; old, mixed or
 `.migration.json`-marked session stores are refused without modification:
 [back up the old store and start fresh](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 The current store does not import or convert old snapshots, and refusal leaves
-the old files untouched. The 0.7 beta line stays prerelease; its Task 26
-extraction and migration record is being finalized for the beta release.
+the old files untouched. The 0.7 beta line stays prerelease; its extraction,
+compatibility and migration records are in the
+[26M release record](docs/tasks/evidence/26m-release.md) and
+[capability matrix](docs/tasks/evidence/26m-capability-matrix.md).
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -264,9 +270,11 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-The installers fetch the latest published terminal assets (currently
-`v0.6.1-beta`) and verify their SHA-256 checksums. On macOS and Linux, the
-installer puts `nxa` in `~/.local/bin`. Before starting the TUI, register your
+The installers fetch the latest non-prerelease terminal assets from GitHub
+Latest (currently `v0.6.1-beta`) and verify their SHA-256 checksums. Because
+`v0.7.0-beta.0` is marked as a prerelease, download its terminal assets
+explicitly from the release page or install via Homebrew. On macOS and Linux,
+the installer puts `nxa` in `~/.local/bin`. Before starting the TUI, register your
 project folder in the server's project catalog or
 [map the default workspace in `tui.json`](QUICKSTART.md#tui-shared-and-local-saved-sessions).
 The TUI needs this mapping to open shared history.
@@ -289,8 +297,10 @@ The `0.7` beta package matrix separates the full desktop App, the
 server+web+tui terminal/browser package, and the minimal CLI/headless/Server
 API package. Only the macOS Full DMG is subject to the strict
 `< 1,474,560`-byte floppy gate; minimal and server+web+tui are measured without
-it. The `0.7.0-beta.0` artifacts and Homebrew formulae are being finalized
-under Task 26M; the latest published release remains `v0.6.1-beta`.
+it. The `0.7.0-beta.0` artifacts are published on the
+[release page](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0) and
+the Homebrew formulae are published in `immane/tap`; GitHub Latest remains
+`v0.6.1-beta` because the 0.7 release is a prerelease.
 
 | Platform | Package | Contents | Start |
 | --- | --- | --- | --- |
@@ -306,7 +316,11 @@ Homebrew formulae `nxa` and `nxa-runtime` both install the executable `nxa`
 and declare a conflict, so install only one. The Windows beta desktop launcher
 requires WebView2 and the separately published pinned
 [MXC component](packaging/windows/README.md) (`mxc-component-v1.1.0`); the
-terminal runs without MXC.
+terminal runs without MXC. macOS beta packages are ad-hoc signed: Homebrew and
+`curl` downloads are not quarantined and run without Gatekeeper prompts, while
+a browser-downloaded DMG or `.tar.gz` is quarantined and may require explicit
+Open Anyway; Developer ID signing and notarization remain future stable-release
+work.
 
 ### Run the Web client locally
 
@@ -327,7 +341,7 @@ startup without fallback; callers that need the current directory must pass
 `--tools-root "$PWD"`. TUI/Headless, WebVM, container explicit authorization,
 and standalone Windows Beta keep their existing constraints; the desktop app
 reuses its selected startup directory. This default-workspace behavior is part
-of the 0.7 beta line and is not yet in a published release.
+of the published `0.7.0-beta.0` beta.
 
 To chat, including with **Free (Auto)**, set `NXA_SERVER_TOKEN` to a random
 64-character hexadecimal token. Start `nxa server --auth-token-env NXA_SERVER_TOKEN`
@@ -551,20 +565,23 @@ experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**0.7.0-beta.0.** The `0.7` line remains beta/prerelease; Task 26 does not plan
-a stable `0.7.0` release. Task 26 has completed 26A–26L; 26M freeze, final
-packaging and beta release remain in progress. The line freezes the local
-permission model (Strict, Development and operator-selected Unrestricted), the
-core/extension boundary and peer-v2 contract with a reference host, and the
-0.7 beta package matrix (macOS Full DMG plus minimal/server+web+tui packages
-with Homebrew formulae at `immane/tap`, Linux minimal/server+web+tui `.tar.gz`,
-Windows minimal `.tar.gz` plus Full portable ZIP, and unchanged i686 WebVM;
-Container omitted from default packages until Task 29). Application-level
-extension control remains experimental and opt-in; production host and
-first-party packages belong to Tasks 27+. See
+**v0.7.0-beta.0 published (Task 26 beta/prerelease).** Task 26 is complete
+through 26M; the `0.7` line remains beta/prerelease and no stable `0.7.0`
+release is planned. The line freezes the local permission model (Strict,
+Development and operator-selected Unrestricted), the core/extension boundary
+and peer-v2 contract with a reference host, and the 0.7 beta package matrix
+(macOS Full DMG plus minimal/server+web+tui packages with Homebrew formulae at
+`immane/tap`, Linux minimal/server+web+tui `.tar.gz`, Windows minimal
+`.tar.gz` plus Full portable ZIP, and unchanged i686 WebVM; Container omitted
+from default packages until Task 29). GitHub Latest remains `v0.6.1-beta`
+(non-prerelease) for the default installers; `v0.7.0-beta.0` is an explicit
+prerelease download and Homebrew install. Application-level extension control
+remains experimental and opt-in; production host and first-party packages
+belong to Tasks 27+, with Windows parity handed off to Task 26W. See
 [Task 26 status](docs/tasks/26-final-core-boundary-and-freeze.md),
-[prerequisites and local verification](docs/tasks/evidence/26m-prerequisites.md),
-[latest published release notes](docs/releases/v0.6.1-beta.md), and
+[26M release record](docs/tasks/evidence/26m-release.md),
+[capability matrix](docs/tasks/evidence/26m-capability-matrix.md),
+[latest published release notes](docs/releases/v0.7.0-beta.0.md), and
 [contributing guide](CONTRIBUTING.md).
 
 ### Tests and evidence

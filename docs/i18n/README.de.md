@@ -45,16 +45,19 @@ um zwischen **Plan** und **Build** zu wechseln. Wähle im Web-Client **Nur lesen
 um ohne Änderungen oder Befehle zu untersuchen. Dieselbe Rust-Runtime treibt
 beide Oberflächen und die Desktop-Apps an.
 
-**[v0.6.1-beta ist die neueste veröffentlichte Version](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).**
-Die Linie **0.7.0-beta.0** ist die aktuelle Beta/Vorabversion unter Task 26: Sie
-ergänzt die eingefrorene Kern-/Erweiterungsgrenze, die drei lokalen
+**[v0.7.0-beta.0 ist die veröffentlichte Task-26-Beta/Vorabversion](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
+Sie ergänzt die eingefrorene Kern-/Erweiterungsgrenze, die drei lokalen
 Berechtigungsmodi (Strict, Development und vom Bediener ausgewähltes
 Unrestricted) sowie die 0.7-Beta-Paketmatrix; eine stabile Version `0.7.0` ist
-nicht geplant. Unter macOS und Linux kannst du ein Projekt untersuchen, mehrere
+nicht geplant. GitHub Latest bleibt `v0.6.1-beta` (keine Vorabversion), daher
+lädt der Standard-curl-/PowerShell-Installer weiterhin `v0.6.1-beta`; lade
+`v0.7.0-beta.0` von seiner Release-Seite herunter oder installiere es über
+Homebrew. Unter macOS und Linux kannst du ein Projekt untersuchen, mehrere
 Dateien bearbeiten, Prüfungen ausführen und Fehler beheben, ohne Docker, Plugins
 oder ein SDK zu installieren. Ein Upgrade von v0.6.0-beta behält deine
 Konfiguration, deine gespeicherten Revision-6-Sitzungen und deine
-Plugin-Berechtigungen bei.
+Plugin-Berechtigungen bei. Siehe die
+[Versionshinweise zu v0.7.0-beta.0](../releases/v0.7.0-beta.0.md).
 
 > **Windows Beta:** Natives Windows x64 ist weiterhin eine eingeschränkte Beta:
 > TUI- und Headless-Sitzungen können nur lesen und auflisten; der Desktop- /
@@ -153,7 +156,7 @@ flowchart TB
 
 | Messung | Ergebnis |
 | --- | --- |
-| [Task-26-Beta-Verifikation des Full-DMG](../tasks/evidence/26m-prerequisites.md) | **1,443,238 Bytes** — die App, Web-Client, Server, CLI und TUI passen auf eine 1,44-MB-Diskette, 31,322 Bytes unter dem strengen Grenzwert. Nur das Full-DMG unterliegt der Größenbeschränkung. |
+| [Task-26-Beta-Verifikation des Full-DMG](../tasks/evidence/26m-release.md) | **1,436,998 Bytes** — die App, Web-Client, Server, CLI und TUI passen auf eine 1,44-MB-Diskette, 37,562 Bytes unter dem strengen Grenzwert. Nur das Full-DMG unterliegt der Größenbeschränkung. |
 | [Lokaler Server, Messung des 0.6.0-beta-Kandidaten](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** Median vom Start bis zum ersten erfolgreichen Healthcheck über sieben Starts · **7.53 MiB** Median-RSS im Leerlauf. Es wurde kein Modellanbieter konfiguriert. |
 | [Aufwärmstart des Terminals, M0-Referenz-Builds](../tasks/04-m0-gates.md) | **12.4 ms** auf Linux x86_64 · **32.3 ms** auf macOS arm64. Median der Zeit bis zur ersten Eingabereaktion über 30 Starts pro Host, ohne Modelllatenz. |
 | TUI + Headless nach 10 Runden in einer lokalen Playground-VM | **3.35 MiB** Proportional Set Size (PSS) · **7.63 MiB** summierte Resident Set Size (RSS). |
@@ -259,15 +262,17 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Erste Schritte
 
-**Du aktualisierst?** Lies die [Versionshinweise zu v0.6.1-beta](../releases/v0.6.1-beta.md)
-(neueste veröffentlichte Version). Bestehende Revision-6-Sitzungen, Konfiguration
-und Plugin-Berechtigungen bleiben ab v0.6.0-beta kompatibel; alte, gemischte oder
+**Du aktualisierst?** Lies die [Versionshinweise zu v0.7.0-beta.0](../releases/v0.7.0-beta.0.md)
+für die 0.7-Beta und die [v0.6.1-beta-Hinweise](../releases/v0.6.1-beta.md) für
+den GitHub-Latest-Kanal. Bestehende Revision-6-Sitzungen, Konfiguration und
+Plugin-Berechtigungen bleiben ab v0.6.0-beta kompatibel; alte, gemischte oder
 mit `.migration.json` markierte Sitzungsspeicher werden unverändert abgelehnt:
 [sichere den alten Speicher und beginne neu](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Der aktuelle Speicher importiert oder konvertiert keine alten Snapshots, und die
 Ablehnung lässt die alten Dateien unangetastet. Die 0.7-Beta-Linie bleibt
-Vorabversion; ihr Task-26-Extraktions- und Migrationsprotokoll wird für die
-Beta-Veröffentlichung finalisiert.
+Vorabversion; ihre Extraktions-, Kompatibilitäts- und Migrationsprotokolle
+stehen im [26M-Release-Protokoll](../tasks/evidence/26m-release.md) und in der
+[Capability-Matrix](../tasks/evidence/26m-capability-matrix.md).
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -281,9 +286,12 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Die Installer laden die neuesten veröffentlichten Terminal-Artefakte (derzeit
-`v0.6.1-beta`) herunter und überprüfen deren SHA-256-Prüfsummen. Unter macOS und
-Linux legt der Installer `nxa` in `~/.local/bin` ab. Bevor du die TUI startest,
+Die Installer laden die neuesten Terminal-Artefakte ohne Vorabversion von
+GitHub Latest (derzeit `v0.6.1-beta`) herunter und überprüfen deren
+SHA-256-Prüfsummen. Da `v0.7.0-beta.0` als Vorabversion markiert ist, lade seine
+Terminal-Artefakte ausdrücklich von der Release-Seite herunter oder installiere
+es über Homebrew. Unter macOS und Linux legt der Installer `nxa` in
+`~/.local/bin` ab. Bevor du die TUI startest,
 registriere deinen Projektordner im Projektkatalog des Servers oder
 [ordne den Standard-Arbeitsbereich in `tui.json` zu](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
 Die TUI benötigt diese Zuordnung, um den gemeinsamen Verlauf zu öffnen.
@@ -307,9 +315,10 @@ Die 0.7-Beta-Paketmatrix trennt die vollständige Desktop-App, das
 Terminal-/Browser-Paket server+web+tui und das minimale
 CLI-/Headless-/Server-API-Paket. Nur das macOS-Full-DMG unterliegt der strengen
 Disketten-Grenze von `< 1,474,560` Bytes; minimale Pakete und server+web+tui
-werden ohne diese gemessen. Die `0.7.0-beta.0`-Artefakte und
-Homebrew-Formeln werden unter Task 26M finalisiert; die neueste veröffentlichte
-Version bleibt `v0.6.1-beta`.
+werden ohne diese gemessen. Die `0.7.0-beta.0`-Artefakte sind auf der
+[Release-Seite](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)
+veröffentlicht und die Homebrew-Formeln in `immane/tap`; GitHub Latest bleibt
+`v0.6.1-beta`, da die 0.7-Version eine Vorabversion ist.
 
 | Plattform | Paket | Inhalt | Start |
 | --- | --- | --- | --- |
@@ -325,7 +334,13 @@ Die Homebrew-Formeln `nxa` und `nxa-runtime` installieren beide die ausführbare
 Datei `nxa` und erklären einen Konflikt, installiere daher nur eine davon. Der
 Windows-Beta-Desktop-Launcher erfordert WebView2 und die separat veröffentlichte
 angeheftete [MXC-Komponente](../../packaging/windows/README.md)
-(`mxc-component-v1.1.0`); das Terminal läuft ohne MXC.
+(`mxc-component-v1.1.0`); das Terminal läuft ohne MXC. Die macOS-Beta-Pakete
+sind ad-hoc signiert: Homebrew- und `curl`-Downloads sind nicht unter Quarantäne
+gestellt und laufen ohne Gatekeeper-Abfragen, während eine im Browser
+heruntergeladene DMG- oder `.tar.gz`-Datei unter Quarantäne gestellt ist und
+möglicherweise ausdrücklich über „Trotzdem öffnen“ geöffnet werden muss;
+Developer-ID-Signierung und Notarisierung bleiben künftige Arbeit für stabile
+Releases.
 
 ### Den Web-Client lokal ausführen
 
@@ -348,7 +363,7 @@ benötigen, müssen `--tools-root "$PWD"` übergeben. TUI/Headless, WebVM, die
 explizite Container-Autorisierung und die eigenständige Windows-Beta behalten
 ihre bestehenden Einschränkungen; die Desktop-App verwendet ihr ausgewähltes
 Startverzeichnis weiter. Dieses Standard-Arbeitsbereichsverhalten ist Teil der
-0.7-Beta-Linie und noch nicht in einer veröffentlichten Version enthalten.
+veröffentlichten Beta `0.7.0-beta.0`.
 
 Um zu chatten, auch mit **Free (Auto)**, lege `NXA_SERVER_TOKEN` auf ein zufälliges
 hexadezimales Token mit 64 Zeichen fest. Starte `nxa server --auth-token-env NXA_SERVER_TOKEN`
@@ -582,20 +597,24 @@ Container nicht; explizite Container-Builds bleiben experimentell.
 
 ## Projektstatus
 
-**0.7.0-beta.0.** Die Linie `0.7` bleibt Beta/Vorabversion; Task 26 plant keine
-stabile Version `0.7.0`. Task 26 hat 26A–26L abgeschlossen; 26M (Einfrieren,
-finales Packaging und Beta-Veröffentlichung) ist weiterhin in Arbeit. Die Linie
-friert das lokale Berechtigungsmodell (Strict, Development und vom Bediener
-ausgewähltes Unrestricted), die Kern-/Erweiterungsgrenze und den Peer-v2-Vertrag
-mit einem Referenz-Host sowie die 0.7-Beta-Paketmatrix ein (macOS-Full-DMG plus
+**v0.7.0-beta.0 veröffentlicht (Task-26-Beta/Vorabversion).** Task 26 ist
+durch 26M abgeschlossen; die Linie `0.7` bleibt Beta/Vorabversion und keine
+stabile Version `0.7.0` ist geplant. Die Linie friert das lokale
+Berechtigungsmodell (Strict, Development und vom Bediener ausgewähltes
+Unrestricted), die Kern-/Erweiterungsgrenze und den Peer-v2-Vertrag mit einem
+Referenz-Host sowie die 0.7-Beta-Paketmatrix ein (macOS-Full-DMG plus
 minimale/server+web+tui-Pakete mit Homebrew-Formeln unter `immane/tap`,
 Linux-minimal/server+web+tui-`.tar.gz`, Windows-minimal-`.tar.gz` plus Full-Portable-ZIP
 und unveränderte i686-WebVM; Container bis Task 29 aus den Standardpaketen
-ausgelassen). Die Erweiterungskontrolle auf Anwendungsebene bleibt experimentell
-und optional; Produktions-Host und First-Party-Pakete gehören zu Tasks 27+. Siehe
-[Task-26-Status](../tasks/26-final-core-boundary-and-freeze.md),
-[Voraussetzungen und lokale Verifikation](../tasks/evidence/26m-prerequisites.md),
-[Versionshinweise zur neuesten veröffentlichten Version](../releases/v0.6.1-beta.md)
+ausgelassen). GitHub Latest bleibt `v0.6.1-beta` (keine Vorabversion) für die
+Standard-Installer; `v0.7.0-beta.0` ist ein ausdrücklicher Vorabversions-Download
+und eine Homebrew-Installation. Die Erweiterungskontrolle auf Anwendungsebene
+bleibt experimentell und optional; Produktions-Host und First-Party-Pakete
+gehören zu Tasks 27+, wobei die Windows-Parität an Task 26W übergeben wurde.
+Siehe [Task-26-Status](../tasks/26-final-core-boundary-and-freeze.md),
+[26M-Release-Protokoll](../tasks/evidence/26m-release.md),
+[Capability-Matrix](../tasks/evidence/26m-capability-matrix.md),
+[Versionshinweise zur neuesten veröffentlichten Version](../releases/v0.7.0-beta.0.md)
 und den [Leitfaden für Mitwirkende](../../CONTRIBUTING.md).
 
 ### Tests und Belege

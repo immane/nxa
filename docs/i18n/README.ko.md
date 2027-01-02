@@ -50,7 +50,7 @@
 
 nxa에 버그 추적을 요청하거나, 코드베이스를 설명하게 하거나, 변경을 적용하고 검사를 실행하게 하세요. 터미널에서는 **Tab**을 눌러 **Plan**과 **Build** 사이를 전환합니다. Web 클라이언트에서는 **Read only**를 선택해 편집이나 명령 없이 조사할 수 있습니다. 동일한 Rust 런타임이 두 인터페이스와 데스크톱 앱을 구동합니다.
 
-**[v0.6.1-beta가 최신 게시 릴리스입니다](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).** **0.7.0-beta.0** 계열은 Task 26에서 진행 중인 현재 베타/프리릴리스입니다. 동결된 코어와 확장 경계, 세 가지 로컬 권한 모드(Strict, Development, 운영자가 선택하는 Unrestricted), 그리고 0.7 베타 패키지 매트릭스를 추가합니다. 안정적인 `0.7.0` 릴리스는 계획되어 있지 않습니다. macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.6.0-beta에서 업그레이드해도 구성, 저장된 리비전 6 세션, 플러그인 권한이 유지됩니다.
+**[v0.7.0-beta.0이 공개된 Task 26 베타/프리릴리스입니다](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).** 동결된 코어와 확장 경계, 세 가지 로컬 권한 모드(Strict, Development, 운영자가 선택하는 Unrestricted), 그리고 0.7 베타 패키지 매트릭스를 추가합니다. 안정적인 `0.7.0` 릴리스는 계획되어 있지 않습니다. GitHub Latest는 `v0.6.1-beta`(비프리릴리스)로 남아 있으므로 기본 curl/PowerShell 설치 프로그램은 계속 `v0.6.1-beta`를 가져옵니다. `v0.7.0-beta.0`은 릴리스 페이지에서 다운로드하거나 Homebrew로 설치하세요. macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.6.0-beta에서 업그레이드해도 구성, 저장된 리비전 6 세션, 플러그인 권한이 유지됩니다. [v0.7.0-beta.0 릴리스 노트](../releases/v0.7.0-beta.0.md)를 참조하세요.
 
 > **Windows Beta:** 네이티브 Windows x64는 여전히 제한된 Beta입니다. TUI 및 Headless 세션은 읽기/목록만 지원하며, 데스크톱/Windows Beta 서버는 범위가 제한된 검색, 새 파일 생성, 고정 형식의 MXC PowerShell을 추가합니다. `host_patch`, 덮어쓰기, Skills, Helpers, 플러그인, 백그라운드 작업, 컨테이너, 피어 런타임, Development/Unrestricted 모드가 없습니다. 데스크톱 런처에는 WebView2와 별도로 배포되는 고정 버전 MXC 구성 요소도 필요합니다. macOS/Linux와의 네이티브 Windows 동등성은 동결 후 플랫폼 작업이며, NTFS 체크아웃을 제자리에서 다룰 때 전체 기능을 제공하는 경로입니다. Windows Beta는 위에 설명된 제한된 도구 세트로 NTFS에서 제자리 실행됩니다. 현재 전체 기능을 사용하려면 macOS/Linux 패키지를 사용하세요. WSL2에서는 WSL ext4 파일 시스템에 보관된 저장소에 대해 Linux x86_64 패키지를 실행할 수 있지만, `/mnt/c`의 NTFS 체크아웃은 검증된 전체 기능 경로가 아닙니다. [Windows 패키지 세부 정보](../../packaging/windows/README.md)를 참조하세요.
 
@@ -123,7 +123,7 @@ flowchart TB
 
 | 측정 항목 | 결과 |
 | --- | --- |
-| [Task 26 Full DMG 베타 검증](../tasks/evidence/26m-prerequisites.md) | **1,443,238바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어가며, 엄격한 게이트보다 31,322바이트 아래입니다. 크기 게이트는 Full DMG에만 적용됩니다. |
+| [Task 26 Full DMG 베타 검증](../tasks/evidence/26m-release.md) | **1,436,998바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어가며, 엄격한 게이트보다 37,562바이트 아래입니다. 크기 게이트는 Full DMG에만 적용됩니다. |
 | [로컬 서버, 0.6.0-beta 후보 측정](../measurements.md#task-25-combined-macos-builds) | 7회 시작 중 실행부터 첫 헬스 체크 성공까지의 중앙값 **18.5 ms** · 유휴 RSS 중앙값 **7.53 MiB**. 모델 프로바이더는 구성되지 않았습니다. |
 | [웜 터미널 시작, M0 참조 빌드](../tasks/04-m0-gates.md) | Linux x86_64 **12.4 ms** · macOS arm64 **32.3 ms**. 호스트당 30회 실행에서 첫 입력 응답까지의 중앙값이며 모델 지연 시간은 제외합니다. |
 | 로컬 Playground VM에서 10턴 후 TUI + Headless | 비례 세트 크기(PSS) **3.35 MiB** · 합산 상주 세트 크기(RSS) **7.63 MiB**. |
@@ -194,7 +194,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 시작하기
 
-**업그레이드하시나요?** [v0.6.1-beta 릴리스 노트](../releases/v0.6.1-beta.md)(최신 게시 릴리스)를 읽으세요. 기존 리비전 6 세션, 구성, 플러그인 권한은 v0.6.0-beta에서 호환됩니다. 오래되었거나 혼합된, 또는 `.migration.json`으로 표시된 세션 저장소는 수정 없이 거부됩니다. [기존 저장소를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 현재 저장소는 이전 스냅샷을 가져오거나 변환하지 않으며, 거부해도 기존 파일은 그대로 유지됩니다. 0.7 베타 계열은 프리릴리스로 남아 있으며, Task 26의 추출 및 마이그레이션 기록은 베타 릴리스를 위해 최종화 중입니다.
+**업그레이드하시나요?** 0.7 베타는 [v0.7.0-beta.0 릴리스 노트](../releases/v0.7.0-beta.0.md)를, GitHub Latest 채널은 [v0.6.1-beta 릴리스 노트](../releases/v0.6.1-beta.md)를 읽으세요. 기존 리비전 6 세션, 구성, 플러그인 권한은 v0.6.0-beta에서 호환됩니다. 오래되었거나 혼합된, 또는 `.migration.json`으로 표시된 세션 저장소는 수정 없이 거부됩니다. [기존 저장소를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 현재 저장소는 이전 스냅샷을 가져오거나 변환하지 않으며, 거부해도 기존 파일은 그대로 유지됩니다. 0.7 베타 계열은 프리릴리스로 남아 있으며, 그 추출, 호환성, 마이그레이션 기록은 [26M 릴리스 기록](../tasks/evidence/26m-release.md)과 [기능 매트릭스](../tasks/evidence/26m-capability-matrix.md)에 있습니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
@@ -208,7 +208,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-설치 프로그램은 최신 게시 터미널 에셋(현재 `v0.6.1-beta`)을 가져오고 SHA-256 체크섬을 검증합니다. macOS와 Linux에서 설치 프로그램은 `nxa`를 `~/.local/bin`에 설치합니다. TUI를 시작하기 전에 서버의 프로젝트 카탈로그에 프로젝트 폴더를 등록하거나 [`tui.json`에서 기본 워크스페이스를 매핑](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)하세요. TUI가 공유 기록을 열려면 이 매핑이 필요합니다.
+설치 프로그램은 GitHub Latest에서 최신 비프리릴리스 터미널 에셋(현재 `v0.6.1-beta`)을 가져오고 SHA-256 체크섬을 검증합니다. `v0.7.0-beta.0`은 프리릴리스로 표시되어 있으므로 터미널 에셋을 릴리스 페이지에서 명시적으로 다운로드하거나 Homebrew로 설치하세요. macOS와 Linux에서 설치 프로그램은 `nxa`를 `~/.local/bin`에 설치합니다. TUI를 시작하기 전에 서버의 프로젝트 카탈로그에 프로젝트 폴더를 등록하거나 [`tui.json`에서 기본 워크스페이스를 매핑](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)하세요. TUI가 공유 기록을 열려면 이 매핑이 필요합니다.
 
 프로젝트에서 `nxa`를 실행하고 **Free (Auto)**를 선택하거나 프로바이더에 연결한 다음, *“이 프로젝트가 어떻게 시작되는지 추적하고 테스트를 추가할 위치를 알려 줘.”*를 시도해 보세요. 프로바이더를 추가하려면 `:connect` 또는 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. `nxa sessions list`로 저장된 세션을 볼 수 있습니다(Windows에서는 `.\nxa-cli.exe sessions list --project <checkout> --json`을 사용하세요). Windows에서는 TUI와 데스크톱이 비공개 리비전 6 체크아웃 저장소를 사용합니다. 오래되었거나, 혼합되었거나, 지원되지 않는 스냅샷 레이아웃은 수정 없이 거부되며 백업 후 초기화할 수 있습니다.
 
@@ -217,7 +217,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 ### 패키지 및 수동 다운로드
 
-`0.7` 베타 패키지 매트릭스는 전체 데스크톱 App, server+web+tui 터미널/브라우저 패키지, minimal CLI/headless/Server API 패키지를 구분합니다. 엄격한 `< 1,474,560`바이트 플로피 게이트는 macOS Full DMG에만 적용되며, minimal과 server+web+tui는 게이트 없이 측정됩니다. `0.7.0-beta.0` 아티팩트와 Homebrew formula는 Task 26M에서 최종화 중이며, 최신 게시 릴리스는 `v0.6.1-beta`로 남아 있습니다.
+`0.7` 베타 패키지 매트릭스는 전체 데스크톱 App, server+web+tui 터미널/브라우저 패키지, minimal CLI/headless/Server API 패키지를 구분합니다. 엄격한 `< 1,474,560`바이트 플로피 게이트는 macOS Full DMG에만 적용되며, minimal과 server+web+tui는 게이트 없이 측정됩니다. `0.7.0-beta.0` 아티팩트는 [릴리스 페이지](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)에 게시되었고 Homebrew formula는 `immane/tap`에 게시되었습니다. 0.7 릴리스는 프리릴리스이므로 GitHub Latest는 `v0.6.1-beta`로 남아 있습니다.
 
 | 플랫폼 | 패키지 | 내용 | 시작 |
 | --- | --- | --- | --- |
@@ -229,11 +229,11 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 | Windows 11, x64 | **Full** `.zip` | 데스크톱 App(`nxa.exe`) 및 WebView2/MXC가 포함된 콘솔/백엔드(`nxa-cli.exe`) | ZIP의 압축을 풀고 `.\nxa-cli.exe tui`를 실행하거나 데스크톱 베타용 `nxa.exe`를 여세요. |
 | i686 WebVM | `nxa-i686-linux-musl` | 브라우저 게스트 바이너리. Task 26으로 변경되지 않음 | [Playground](#playground-사용해-보기)에서 사용. 네이티브 설치 없음. |
 
-Homebrew formula `nxa`와 `nxa-runtime`은 모두 실행 파일 `nxa`를 설치하고 상호 충돌을 선언하므로 하나만 설치하세요. Windows 베타 데스크톱 런처에는 WebView2와 별도로 게시된 고정 버전의 [MXC 구성 요소](../../packaging/windows/README.md)(`mxc-component-v1.1.0`)가 필요합니다. 터미널은 MXC 없이 실행됩니다.
+Homebrew formula `nxa`와 `nxa-runtime`은 모두 실행 파일 `nxa`를 설치하고 상호 충돌을 선언하므로 하나만 설치하세요. Windows 베타 데스크톱 런처에는 WebView2와 별도로 게시된 고정 버전의 [MXC 구성 요소](../../packaging/windows/README.md)(`mxc-component-v1.1.0`)가 필요합니다. 터미널은 MXC 없이 실행됩니다. macOS 베타 패키지는 임시(ad-hoc) 서명되어 있습니다. Homebrew와 `curl` 다운로드는 격리되지 않아 Gatekeeper 프롬프트 없이 실행됩니다. 반면 브라우저에서 다운로드한 DMG 또는 `.tar.gz`는 격리되며 명시적인 "Open Anyway"(그대로 열기)가 필요할 수 있습니다. Developer ID 서명과 공증은 향후 안정적인 릴리스 작업으로 남아 있습니다.
 
 ### 로컬에서 Web 클라이언트 실행
 
-`nxa server`(Windows ZIP에서는 `.\nxa-cli.exe server`)를 실행하고 [http://127.0.0.1:8471/](http://127.0.0.1:8471/)을 열어 인터페이스를 살펴보세요. 서버에는 Web 클라이언트가 포함되어 있습니다. 기본적으로 워크스페이스 도구와 프로젝트 카탈로그는 꺼져 있습니다(`--tools none`). 제거된 `--tools fake`는 `--tools none`을 사용하라는 안내와 함께 거부됩니다. macOS와 Linux에서 `--tools real`을 사용하면 로컬 도구는 기본적으로 Development이며 `--permission-mode strict|development|unrestricted`를 받습니다. Unrestricted는 운영자만 선택할 수 있으며, 샌드박스가 없는 경우 Strict 또는 Development에서 네이티브 실행으로 폴백하지 않습니다. Linux와 macOS에서 `--tools real`과 필수 인증 토큰으로 시작된 독립 실행형 `nxa server`는 도구 루트가 선택되지 않은 경우 현재 디렉터리 대신 `~/nxa-workspace`를 기본 워크스페이스로 생성하거나 재사용합니다. 명시적 `--tools-root`는 `defaults.launch.tools_root`를 재정의하며, 사용할 수 없는 명시적 루트는 폴백 없이 시작을 실패시킵니다. 현재 디렉터리가 필요한 호출자는 `--tools-root "$PWD"`를 전달해야 합니다. TUI/Headless, WebVM, 컨테이너 명시적 권한 부여, 독립 실행형 Windows 베타는 기존 제약을 유지합니다. 데스크톱 앱은 선택한 시작 디렉터리를 재사용합니다. 이 기본 워크스페이스 동작은 0.7 베타 계열의 일부이며 아직 게시된 릴리스에는 포함되지 않았습니다.
+`nxa server`(Windows ZIP에서는 `.\nxa-cli.exe server`)를 실행하고 [http://127.0.0.1:8471/](http://127.0.0.1:8471/)을 열어 인터페이스를 살펴보세요. 서버에는 Web 클라이언트가 포함되어 있습니다. 기본적으로 워크스페이스 도구와 프로젝트 카탈로그는 꺼져 있습니다(`--tools none`). 제거된 `--tools fake`는 `--tools none`을 사용하라는 안내와 함께 거부됩니다. macOS와 Linux에서 `--tools real`을 사용하면 로컬 도구는 기본적으로 Development이며 `--permission-mode strict|development|unrestricted`를 받습니다. Unrestricted는 운영자만 선택할 수 있으며, 샌드박스가 없는 경우 Strict 또는 Development에서 네이티브 실행으로 폴백하지 않습니다. Linux와 macOS에서 `--tools real`과 필수 인증 토큰으로 시작된 독립 실행형 `nxa server`는 도구 루트가 선택되지 않은 경우 현재 디렉터리 대신 `~/nxa-workspace`를 기본 워크스페이스로 생성하거나 재사용합니다. 명시적 `--tools-root`는 `defaults.launch.tools_root`를 재정의하며, 사용할 수 없는 명시적 루트는 폴백 없이 시작을 실패시킵니다. 현재 디렉터리가 필요한 호출자는 `--tools-root "$PWD"`를 전달해야 합니다. TUI/Headless, WebVM, 컨테이너 명시적 권한 부여, 독립 실행형 Windows 베타는 기존 제약을 유지합니다. 데스크톱 앱은 선택한 시작 디렉터리를 재사용합니다. 이 기본 워크스페이스 동작은 공개된 `0.7.0-beta.0` 베타의 일부입니다.
 
 **Free (Auto)**를 포함해 대화하려면 `NXA_SERVER_TOKEN`을 무작위 64자리 16진수 토큰으로 설정하세요. `nxa server --auth-token-env NXA_SERVER_TOKEN` 명령으로 시작하고 **Settings**에서 동일한 토큰을 입력하세요. 이는 모델 프로바이더가 아니라 로컬 서버에 브라우저를 인증합니다. 구성된 모델이 있으면 클라이언트는 실제 워크스페이스를 직접 엽니다. 구성된 모델이 없으면 동의 게이트가 적용된 Free (Auto)를 계속 사용할 수 있는 상태에서 프로바이더 설정을 열며, 시뮬레이션된 대화를 시작하지 않습니다. 프로젝트 도구와 권한은 [Web 설정](../design/14-web-client.md)을 참조하세요.
 
@@ -397,7 +397,7 @@ sequenceDiagram
 
 ## 프로젝트 상태
 
-**0.7.0-beta.0.** `0.7` 계열은 베타/프리릴리스로 남아 있으며, Task 26은 안정적인 `0.7.0` 릴리스를 계획하지 않습니다. Task 26은 26A–26L을 완료했고, 26M 동결, 최종 패키징, 베타 릴리스는 진행 중입니다. 이 계열은 로컬 권한 모델(Strict, Development, 운영자 선택 Unrestricted), 참조 호스트를 갖춘 코어/확장 경계 및 peer-v2 계약, 그리고 0.7 베타 패키지 매트릭스(macOS Full DMG와 `immane/tap`의 Homebrew formula가 있는 minimal/server+web+tui 패키지, Linux minimal/server+web+tui `.tar.gz`, Windows minimal `.tar.gz`와 Full 포터블 ZIP, 변경 없는 i686 WebVM. Container는 Task 29까지 기본 패키지에서 제외)를 동결합니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. 프로덕션 호스트와 자사 패키지는 Task 27 이후에 속합니다. [Task 26 상태](../tasks/26-final-core-boundary-and-freeze.md), [사전 요구 사항 및 로컬 검증](../tasks/evidence/26m-prerequisites.md), [최신 게시 릴리스 노트](../releases/v0.6.1-beta.md), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+**v0.7.0-beta.0 공개됨(Task 26 베타/프리릴리스).** Task 26은 26M까지 완료되었습니다. `0.7` 계열은 베타/프리릴리스로 남아 있으며, 안정적인 `0.7.0` 릴리스는 계획되어 있지 않습니다. 이 계열은 로컬 권한 모델(Strict, Development, 운영자 선택 Unrestricted), 참조 호스트를 갖춘 코어/확장 경계 및 peer-v2 계약, 그리고 0.7 베타 패키지 매트릭스(macOS Full DMG와 `immane/tap`의 Homebrew formula가 있는 minimal/server+web+tui 패키지, Linux minimal/server+web+tui `.tar.gz`, Windows minimal `.tar.gz`와 Full 포터블 ZIP, 변경 없는 i686 WebVM. Container는 Task 29까지 기본 패키지에서 제외)를 동결합니다. GitHub Latest는 기본 설치 프로그램을 위해 `v0.6.1-beta`(비프리릴리스)로 남아 있으며, `v0.7.0-beta.0`은 명시적인 프리릴리스 다운로드 및 Homebrew 설치입니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. 프로덕션 호스트와 자사 패키지는 Task 27 이후에 속하며, Windows 동등성은 Task 26W로 인계되었습니다. [Task 26 상태](../tasks/26-final-core-boundary-and-freeze.md), [26M 릴리스 기록](../tasks/evidence/26m-release.md), [기능 매트릭스](../tasks/evidence/26m-capability-matrix.md), [최신 게시 릴리스 노트](../releases/v0.7.0-beta.0.md), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
 
 ### 테스트와 증거
 

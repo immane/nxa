@@ -1,8 +1,11 @@
 # Task 26M — final beta artifacts, acceptance and release record
 
-**Status (pre-publication):** M0–M4 complete and M5 independent review **PASS**
-for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02; M6 publication and M7
-final audit remain pending explicit authorization. Final artifacts are the 22 files from release workflow build-only
+**Status:** M0–M6 complete for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02:
+`v0.7.0-beta.0` is published as a GitHub prerelease with the exact 22 reviewed
+bytes, Homebrew formulae are published and installed/verified, and M5
+independent review is **PASS**. README/translation publication updates and
+Task 26 closure wording are recorded on the post-release documentation commit;
+M7 final audit remains pending. Final artifacts are the 22 files from release workflow build-only
 run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
 forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
 resolved the branch ref to source commit
@@ -275,7 +278,7 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   actual `brew install immane/tap/nxa` / `nxa-runtime` verification are M6
   post-publication steps because their URLs require published release assets.
 
-## M6 publication plan (requires explicit authorization)
+## M6 publication plan and execution record
 
 - **Tag target and main reachability:** merge this branch into `main` through a
   pull request using a **true merge commit** (`--merge`, never squash or
@@ -343,6 +346,57 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   mark 26M complete, update Task 26 status and delete the temporary plan file
   only after final PASS.
 
+## M6 publication verification (2027-01-02)
+
+- **Main merge and tag:** PR
+  [#225](https://github.com/immane/nxa/pull/225) merged the release branch into
+  `main` with a true merge commit
+  `081b440ca597eb22b404ffd73244e20c0d7da930` (`Merge pull request #225 from
+  immane/fix/website-manual-provider-setup`). The merged tree matches branch
+  commit `0e6529ab`; `e0558d6a` is an ancestor of `main`; the tag-to-source
+  delta from `e0558d6a` is documentation/evidence only. Annotated tag
+  `v0.7.0-beta.0` (tag object `09043daa0adacf464e3a8e53b8c1a57bdb234751`)
+  points to `081b440c`; `git merge-base --is-ancestor e0558d6a v0.7.0-beta.0`
+  passed and the tag diff contained `docs/` only.
+- **Guarded workflow:** `release.yml` was disabled manually
+  (`state: disabled_manually`) before creating/pushing the tag; no tag-triggered
+  `Release` workflow run was created; the workflow was re-enabled after publication
+  (`state: active`). The workflow run list after publication contained no
+  `v0.7.0-beta.0` or new `Release` run.
+- **Publication:** `gh release create v0.7.0-beta.0 --verify-tag --prerelease
+  --title "nxa v0.7.0-beta.0" --notes-file <notes-with-SHA-256>` uploaded the
+  exact 22 staged files. A first invocation using an unquoted zsh variable
+  failed before creating any release (confirmed HTTP 404 for the tag release);
+  the retry with explicit glob expansion succeeded. Release ID `507459371`,
+  URL <https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0>, published
+  `2027-01-02T09:49:17Z`, `target_commitish: main`, `draft: false`,
+  `prerelease: true`, 22 assets; no stable `0.7.0` release exists. The release
+  body contains the workflow-format `## SHA-256` block with all 11 asset
+  sidecars.
+- **Downloaded-byte verification:** all 22 assets were downloaded from the
+  published release into a fresh directory; their SHA-256 hashes match the
+  staged reviewed bytes and all 11 sidecars exactly. Release API asset digests
+  match the manifest table above.
+- **Latest/installer check:** `GET /repos/immane/nxa/releases/latest` after
+  publication still resolves to `v0.6.1-beta` (`prerelease: false`, fixed-name
+  assets and sidecars present); the default curl/PowerShell installer remains
+  on `v0.6.1-beta` while `v0.7.0-beta.0` is an explicit prerelease/Homebrew
+  download, matching the release notes. The Vercel deploy hook was not
+  triggered manually.
+- **Homebrew:** tap `immane/homebrew-tap` commit
+  `2670fdecf95d04a3a878caf5666c35a263d0e6cf` publishes `Formula/nxa.rb`,
+  `Formula/nxa-runtime.rb` and updated README. On macOS 26.3.1 arm64:
+  `brew tap immane/tap`, `brew install immane/tap/nxa` and
+  `brew test immane/tap/nxa` passed (`nxa 0.7.0-beta.0`, valid config,
+  `Usage: nxa tui`); installing `nxa-runtime` while `nxa` was installed failed
+  with the expected conflict (exit 1); after uninstalling `nxa`,
+  `brew install immane/tap/nxa-runtime` and `brew test immane/tap/nxa-runtime`
+  passed (`nxa 0.7.0-beta.0`, valid config, `nxa tui: unavailable in this build`
+  exit 2); both formulae were then uninstalled. Logs: local
+  `dist/26m-final/logs/homebrew-install.log` and `tap-push.txt`.
+- **M7 still required:** final independent audit of this published proof,
+  README/i18n/status updates, Task 26 closure and plan cleanup.
+
 ## Independent review (M5)
 
 Static, read-only review by **Claude Opus 5.5** through **Kiro CLI 3.14.0**
@@ -369,5 +423,7 @@ did not run commands/tests or independently hash binaries.
 
 - **M5 independent review:** **PASS** (initial PASS WITH CONDITIONS resolved by
   focused recheck on 2027-01-02).
-- **M6 publication:** pending explicit authorization.
-- **M7 final audit and cleanup:** pending.
+- **M6 publication:** complete and verified on 2027-01-02 (prerelease, exact
+  22 bytes, Homebrew tap/install; see above).
+- **M7 final audit and cleanup:** pending final audit of the published proof,
+  README/i18n/status updates and Task 26 closure; plan cleanup follows PASS.

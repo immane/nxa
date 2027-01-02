@@ -1,7 +1,9 @@
 # Tasks 27+: External Extension Host and ecosystem
 
 **Status: Planned after the [Task 26](26-final-core-boundary-and-freeze.md)
-beta release and Windows stages 26WA–26WB.** Follow the
+beta release (`v0.7.0-beta.0` is published) and Windows stages 26WA–26WB.** Use
+the immutable published artifacts and digests in
+[26M release record](evidence/26m-release.md). Follow the
 [development order](26w-windows-platform-parity.md#development-order):
 27 → 26WC → 28 → 26WD → 29. Use the published agent and public contracts. Develop,
 package, update and remove the host, extensions, plugins, adapters and clients
