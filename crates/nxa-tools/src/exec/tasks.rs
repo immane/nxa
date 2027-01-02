@@ -706,9 +706,6 @@ impl Local {
         args: &Value,
     ) -> Result<(String, bool), Failure> {
         let prepared = self.exec.foreground_command(args, context)?;
-        let mut command = prepared.command;
-        #[cfg(target_os = "macos")]
-        let scratch = prepared._scratch;
         let state = Arc::new(Mutex::new(State::default()));
         let changed = Arc::new(Condvar::new());
         let entry = Arc::new(Foreground {
@@ -730,29 +727,8 @@ impl Local {
         }
         check_active(context)?;
         registry.prune(Instant::now());
-        let worker_state = state.clone();
-        let worker_changed = changed.clone();
-        let origin = context.clone();
-        let authority = self.authority.clone();
-        let (tx, rx) = std::sync::mpsc::sync_channel(0);
-        #[cfg(target_os = "macos")]
-        let worker_scratch = scratch;
-        thread::Builder::new()
-            .spawn(move || {
-                #[cfg(target_os = "macos")]
-                let _scratch = worker_scratch;
-                if let Ok(child) = rx.recv() {
-                    supervise(child, worker_state, worker_changed, origin, authority, None);
-                }
-            })
-            .map_err(|_| Failure::Spawn)?;
-        let child = command.spawn().map_err(|_| Failure::Spawn)?;
-        if let Err(failed) = tx.send(child) {
-            let mut child = failed.0;
-            terminate_process_group(&mut child);
-            retain_process_until_reaped(&mut child);
-            return Err(Failure::Spawn);
-        }
+        self.spawn_supervised(prepared, context, state.clone(), changed.clone(), None)
+            .map_err(|(failure, _)| failure)?;
         registry.foreground.push(entry.clone());
         drop(registry);
         let mut state = state.lock().unwrap();
@@ -773,6 +749,48 @@ impl Local {
             .foreground
             .retain(|candidate| !Arc::ptr_eq(candidate, &entry));
         outcome
+    }
+
+    // Linux ties bubblewrap's --die-with-parent to the spawning thread. A
+    // dispatch thread can exit after transfer, so the supervisor must spawn
+    // the child itself. Keep the registry locked until it confirms startup.
+    fn spawn_supervised(
+        &self,
+        mut prepared: PreparedCommand,
+        context: &ToolContext,
+        state: Arc<Mutex<State>>,
+        changed: Arc<Condvar>,
+        task: Option<Arc<Task>>,
+    ) -> Result<(), (Failure, &'static str)> {
+        let origin = context.clone();
+        let authority = self.authority.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        thread::Builder::new()
+            .spawn(move || {
+                #[cfg(target_os = "macos")]
+                let _scratch = prepared._scratch;
+                if !authority.live() {
+                    let _ = tx.send(Err((Failure::Inactive, "inactive task scope")));
+                    return;
+                }
+                if let Err(error) = check_active(&origin) {
+                    let _ = tx.send(Err((error, "inactive task scope")));
+                    return;
+                }
+                let Ok(mut child) = prepared.command.spawn() else {
+                    let _ = tx.send(Err((Failure::Spawn, "sandbox spawn failed")));
+                    return;
+                };
+                if tx.send(Ok(())).is_err() {
+                    terminate_process_group(&mut child);
+                    retain_process_until_reaped(&mut child);
+                    return;
+                }
+                supervise(child, state, changed, origin, authority, task);
+            })
+            .map_err(|_| (Failure::Spawn, "task worker unavailable"))?;
+        rx.recv()
+            .map_err(|_| (Failure::Spawn, "task handoff failed"))?
     }
 
     fn start(&self, call: &ToolCall, context: &ToolContext, args: &Value) -> ResultOf<Value> {
@@ -813,14 +831,12 @@ impl Local {
         if !self.exec.sandbox_available() {
             return Err("sandbox unavailable");
         }
-        let prepared = self
+        let mut prepared = self
             .exec
             .prepare_command(&argv, None, CommandMode::Exec)
             .map_err(|_| "command preparation failed")?;
-        let mut command = prepared.command;
-        #[cfg(target_os = "macos")]
-        let scratch = prepared._scratch;
-        command
+        prepared
+            .command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -892,40 +908,9 @@ impl Local {
             changed: changed.clone(),
             _record: record,
         });
-        let worker = job.clone();
-        let worker_state = state;
-        let worker_changed = changed;
-        let origin = context.clone();
-        let authority = self.authority.clone();
-        // Reserve the worker before creating any process. A failed spawn closes
-        // the sender; a failed handoff returns ownership to the caller.
-        let (tx, rx) = std::sync::mpsc::sync_channel(0);
-        #[cfg(target_os = "macos")]
-        let worker_scratch = scratch;
-        thread::Builder::new()
-            .spawn(move || {
-                #[cfg(target_os = "macos")]
-                let _scratch = worker_scratch;
-                if let Ok(child) = rx.recv() {
-                    supervise(
-                        child,
-                        worker_state,
-                        worker_changed,
-                        origin,
-                        authority,
-                        Some(worker),
-                    );
-                }
-            })
-            .map_err(|_| "task worker unavailable")?;
         self.check(call, context)?;
-        let child = command.spawn().map_err(|_| "sandbox spawn failed")?;
-        if let Err(failed) = tx.send(child) {
-            let mut child = failed.0;
-            terminate_process_group(&mut child);
-            retain_process_until_reaped(&mut child);
-            return Err("task handoff failed");
-        }
+        self.spawn_supervised(prepared, context, state, changed, Some(job.clone()))
+            .map_err(|(_, message)| message)?;
         let receipt = json!({"task_id":job.id,"started":true});
         registry.admitted.push((
             job.run.clone(),
