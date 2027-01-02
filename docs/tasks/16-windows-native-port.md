@@ -8,7 +8,8 @@ command backend, stable sandbox, or release package has been accepted yet.
 
 **Post-`0.7` follow-up:** Task 26 freezes the current Windows `windows-beta`
 feature set and platform boundaries for the `0.7` beta; full parity with
-macOS/Linux is a separate post-freeze platform track. Preserve the frozen
+macOS/Linux follows the [Task 26W sequence](26w-windows-platform-parity.md).
+Task 16 retains the native safety and stable-release criteria. Preserve the frozen
 `nxa-core` contracts, tool identities and schemas, approval scopes, session and
 configuration formats, and peer/stdio capability semantics. Implement Windows
 mechanics in `nxa-windows` and keep shared-crate changes to platform selection

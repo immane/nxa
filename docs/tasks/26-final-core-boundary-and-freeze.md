@@ -81,7 +81,7 @@ standalone capabilities and restoration plan in the extraction list.
 
 **Post-freeze Windows parity (2027-01-02):** Task 26 freezes the existing
 Windows `windows-beta` feature set and platform boundaries unchanged. Full
-Windows parity with macOS/Linux is a separate post-26M platform track, not part
+Windows parity with macOS/Linux follows [Task 26W](26w-windows-platform-parity.md), outside
 of the `0.7` beta scope. That track preserves the frozen `nxa-core` contracts,
 tool identities and schemas, approval scopes, configuration and revision-6
 session formats, and peer/stdio capability semantics. Windows mechanics belong
@@ -474,7 +474,8 @@ and fixtures in the contracts before freezing them.
   beta/prerelease and uses ad-hoc signing; do not publish a stable `0.7.0`
   release in Task 26. Developer ID signing and stable-release notarization
   remain deferred to a future stable release. Publish the `0.7` beta/prerelease
-  and hand off to Task 27. Current prerequisites, local beta packaging results
+  and hand off to [26WA and 26WB](26w-windows-platform-parity.md#development-order)
+  before Task 27. Current prerequisites, local beta packaging results
   and blockers: [26m-prerequisites.md](evidence/26m-prerequisites.md).
 
 ## After the freeze

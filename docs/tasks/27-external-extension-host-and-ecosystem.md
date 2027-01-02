@@ -1,7 +1,9 @@
 # Tasks 27+: External Extension Host and ecosystem
 
-**Status: Planned after [Task 26](26-final-core-boundary-and-freeze.md)
-releases `0.7.0`.** Use the published agent and public contracts. Develop,
+**Status: Planned after the [Task 26](26-final-core-boundary-and-freeze.md)
+beta release and Windows stages 26WA–26WB.** Follow the
+[development order](26w-windows-platform-parity.md#development-order):
+27 → 26WC → 28 → 26WD → 29. Use the published agent and public contracts. Develop,
 package, update and remove the host, extensions, plugins, adapters and clients
 independently. No task requires rebuilding NXA or adding bundled UI controls.
 
@@ -49,9 +51,9 @@ must pass the migration contract cases without linking private NXA crates.
 
 ## Task 29 — Restore externalized features
 
-Complete [Rust-first feature parity](29-external-feature-parity.md) immediately after
-Task 28. Ship all extracted workflows on the production host in the Standard
-DMG before starting new features. Keep Core available separately.
+Complete [Rust-first feature parity](29-external-feature-parity.md) after
+26WD. Ship the Standard DMG, keep Core available separately and verify
+applicable workflows on all three native platforms before starting Task 30.
 
 ## Tasks 30–32 — New extensions
 
@@ -120,14 +122,15 @@ usage and audit views. Keep human approvals on a trusted operator surface. Provi
 external distribution and compatibility checks; add a catalog or marketplace
 only when distribution needs it.
 
-Extend the Core/Standard packaging model to Linux and Windows with separate
-platform manifests, prerequisites and size reports. Consider a Full edition
+Publish Core and Standard for Linux and Windows using the platform manifests,
+prerequisites and size reports verified in Task 29. Consider a Full edition
 only if a distinct use case justifies another distribution channel.
 
 ### Distribution profiles
 
-Task 28 defines the format, Task 29 ships the first two macOS profiles and
-Task 36 applies it to other targets, including [i686 WebVM](../design/19-browser-linux-demo.md#planned-i686-distribution-profiles).
+Task 28 defines the format. Task 29 ships the first two macOS profiles and
+validates Linux and Windows packages. Task 36 extends distribution to other
+targets, including [i686 WebVM](../design/19-browser-linux-demo.md#planned-i686-distribution-profiles).
 Profiles are build inputs for packagers, not runtime configuration parsed
 by the core. Changing the package list must not require recompiling NXA.
 
@@ -149,6 +152,10 @@ the source tree. Build two profiles for one target, verify identical core
 digests and different package lists, and reject a mismatched architecture.
 
 ## Shared completion rule
+
+From Task 30 onward, include macOS, Linux and Windows in feature design and
+acceptance by default. Record platform-specific prerequisites and verify
+explicit refusal on unsupported surfaces.
 
 Record the tested NXA artifact digest, protocol capabilities, external
 package versions, download and installed sizes, dependencies and runtime

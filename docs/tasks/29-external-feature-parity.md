@@ -1,10 +1,11 @@
 # Task 29: Restore externalized features
 
-**Status: Planned. First priority after [Tasks 27–28](27-external-extension-host-and-ecosystem.md).**
+**Status: Planned after [Tasks 27–28](27-external-extension-host-and-ecosystem.md)
+and [26WD](26w-windows-platform-parity.md#26wd--production-host-integration).**
 Restore all functionality moved out of the integrated package during
 [Task 26](26-final-core-boundary-and-freeze.md). Finish this work before
 starting Task 30 or any later feature. Ship optional first-party packages
-against the unchanged `0.7.0` binary, using the production host and the
+against unchanged published binaries for each target, using the production host and the
 [Rust SDK](../../extensions/sdk/rust/README.md) by default.
 
 ## macOS distribution
@@ -17,7 +18,7 @@ the bundled package selection can be audited independently of the core.
 
 | Edition | First release | Contents | Size gate |
 | --- | --- | --- | --- |
-| NXA Core | Task 26 (`0.7.0`) | Standalone CLI, TUI, Web, desktop, Server and Headless; no required Extension Host | Signed macOS arm64 DMG below 1,474,560 bytes |
+| NXA Core | Task 26 (`0.7` beta) | Standalone CLI, TUI, Web, desktop, Server and Headless; no required Extension Host | Signed macOS arm64 DMG below 1,474,560 bytes |
 | NXA Standard | Task 29, recommended for users who want the restored workflows | Same signed core executable plus the production host and all applicable first-party packages from 29B | Measure and publish separately; no floppy limit |
 
 Standard users drag the app to Applications and launch it. No separate host
@@ -76,7 +77,7 @@ Replay the [29A baseline](evidence/29a-baseline.md) captured for
 A retained feature needs a regression check,
 not a second implementation. Restore existing behavior first; new capabilities
 such as agent teams, a marketplace and additional backends have later owners.
-Container is omitted from default `0.7.0` packages as recorded in Task 26;
+Container is omitted from default `0.7` beta packages as recorded in Task 26;
 restore its supported first-party delivery here while retaining the explicit
 core feature and tests.
 
@@ -99,6 +100,16 @@ clients usable. Preserve existing user entry points where possible; test any
 replacement command or client surface now rather than waiting for Task 36.
 
 ## 29C — Compatibility and completion gate
+
+- [ ] Build and test Core and Standard packages on native Linux and Windows.
+  Pin the same core digest within each target's pair. Use the compatible
+  Windows build verified in 26WD, not the restricted Task 26 Beta. Verify
+  clean installation, activation, rollback and standalone recovery. Hand
+  manifests, prerequisites and size reports to Task 36 for public distribution.
+- [ ] Compare macOS, Linux and Windows by workflow, frontend and permission
+  mode. Use 29A for behavior and 26W for newly supported Windows surfaces.
+  Verify applicable first-party workflows and explicit denials. Test Container
+  separately on validated configurations. Windows stable promotion is independent.
 
 - [ ] Mount both DMGs and verify signatures and matching signed core digests
   against the Task 26 release. Report each image's download and installed
