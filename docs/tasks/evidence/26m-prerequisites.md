@@ -1,10 +1,12 @@
 # Task 26M — Prerequisites and packaging progress
 
-**Status:** In progress on 2027-01-02; **26M not accepted**. Worktree is
-uncommitted on top of `17749a79` (`fix/website-manual-provider-setup`). The
-`0.7` line remains beta/prerelease; no stable `0.7.0` release is planned in
-Task 26. The artifacts recorded here are local `0.7.0-beta.0` verification
-builds from the dirty worktree, not release candidates.
+**Status:** In progress on 2027-01-02; **26M not accepted**. Repository HEAD
+is `36ecd429` (`fix/website-manual-provider-setup`). The macOS and Linux
+artifacts below were local `0.7.0-beta.0` verification builds from an earlier
+dirty worktree; the Windows artifacts were rebuilt cleanly from `36ecd429` and
+verified on native Windows x64 as recorded below. These are local verification
+builds, not published release candidates. The `0.7` line remains
+beta/prerelease; no stable `0.7.0` release is planned in Task 26.
 
 ## M0 — environment and blockers
 
@@ -22,9 +24,10 @@ builds from the dirty worktree, not release candidates.
   and host address are not stored in the repository); the VM was Ubuntu
   26.04.1 LTS, kernel `7.0.0-56-generic`, x86_64, Python 3.14.4 with no `nxa`
   user and no `bwrap` initially. An ordinary `nxa` user was created and
-  source/archive copies were placed under `/home/nxa`. Windows interactive/MXC
-  host verification is not available in this environment. Linux build and
-  verification results are below; Windows runtime checks remain open.
+  source/archive copies were placed under `/home/nxa`. Interactive/MXC
+  desktop verification is not available in this environment. Linux build and
+  verification results and the final native Windows 11 package/runtime
+  results are below; interactive Windows/MXC acceptance remains open.
 - `kiro-cli` (Claude Opus 5.5 read-only reviewer) and `opencode` are installed;
   no 26M independent review has occurred yet.
 
@@ -162,14 +165,84 @@ published.
 - Logs: local `dist/26m-linux-vm/` (ignored): `no-bwrap-packages.log`,
   `bwrap-suite.log`, `bwrap-suite2.log`.
 
+### Windows x64 beta packages (clean `36ecd429`, native Windows 11)
+
+Built sequentially from the clean `36ecd42907b206f669d62720605c45785e77f093`
+checkout with `python -B packaging/windows/build.py` using the pinned
+`release-package` profile, static CRT and pinned WebView2 build SDK
+`1.0.4314.35` fetched through `--fetch-build-sdk`. Environment: Windows 11 Pro
+10.0.26300 x64 (`AMD64`), Rust/Cargo 1.101.0, MSVC product 18.3.2, CMake 4.5.1,
+Python 3.14.3. Logs are local under `dist/26m-windows/logs/` (ignored).
+
+| Variant | Features | Archive bytes | Archive SHA-256 | Payload bytes | Payload SHA-256 |
+| --- | --- | ---: | --- | ---: | --- |
+| minimal | `session-tasks-internal` | 1,847,723 | `52ff4903d406449bd5e66dc4b7c1bd007aa6711ffac73df175c47422384aa762` | 4,736,000 | `fadfbe02f3e4b8db537a3437bfcf3ea6f4866f5c475fb364463127a8a27a4730` |
+| full | `windows-beta` | 2,903,341 | `51428a1a2e9bd7a84558e386c31ddd29500a8474c596e7093a5556ec94688687` | 7,156,224 | `6f389883e59776d336e8d257ccfab728ce2bf3e480253151db140a08a6ad2de0` |
+
+- Minimal archive `nxa-0.7.0-beta.0-x86_64-pc-windows-msvc-minimal.tar.gz`
+  records schema `nxa.release/3`, variant `minimal`, `build_revision` `36ecd429`,
+  profile `release-package`, static CRT true and payload `nxa-cli.exe`.
+- Full ZIP `nxa-0.7.0-beta.0-x86_64-pc-windows-msvc.zip` records schema
+  `nxa.windows-portable/2`, `build_revision` `36ecd429`, CLI features
+  `windows-beta`, profile `release-package`, static CRT true and WebView2 SDK
+  `1.0.4314.35`; embedded launcher `nxa.exe` is 371,200 B, SHA-256
+  `2b71d3abff8b710cba17a5ddf52cf086892109919adba23aad35259af54bbb62`.
+- `dist/26m-windows/package/nxa-windows-x64.exe` (release fixed-name alias)
+  matches the Full `nxa-cli.exe` payload digest and passed
+  `check-release-cli.py`.
+
+Verification on the final packages (logs under `dist/26m-windows/logs/`):
+
+- `python -B scripts/check-windows-package.py` on the Full ZIP extracted to
+  `nxa 安装 with spaces`: passed (checksum, manifest, file hashes, PE subsystems,
+  CLI version `nxa 0.7.0-beta.0`).
+- `python -B scripts/check-terminal-package.py` on the minimal archive with
+  `--variant minimal --extract-to` under both ASCII-space and non-ASCII
+  (`nxa minimal 安装 with spaces`) paths: passed (sidecar, manifest, file list,
+  hashes, modes, Windows PE payload and host match).
+- `python -B scripts/check-release-cli.py` on the Full CLI, the fixed-name
+  alias and the minimal CLI with `--variant minimal`: passed (simulation-marker
+  checks, Server config validation, legacy `--tools fake` refusal, one-shot
+  refusal, stdio Headless readiness and TUI dispatch/disabled refusal).
+- `python -B scripts/check-windows-sessions.py` on the Full CLI: passed
+  installed revision-6 listing, inspection, deletion preview, stale-token
+  refusal, TUI source-policy refusal, restart continuation and legacy-layout
+  refusal.
+- A disposable minimal history smoke (copy of `check-windows-sessions.py` with
+  the Full TUI source-policy block replaced by the minimal disabled-TUI
+  assertion): passed listing, preview, deletion, stale-token refusal, restart
+  continuation and legacy refusal; minimal `tui` exits 2 with
+  `nxa tui: unavailable in this build`.
+- Runtime probe on both variants with isolated profile/store paths: loopback
+  Server `/health` 200, unauthenticated `/sessions` 401, authenticated
+  `/sessions` 200; Full `/` 200 embedded HTML and startup stderr
+  `embedded web client at`; minimal `/` 503
+  `web interface is unavailable in this build` and startup stderr
+  `web client unavailable in this build`; Full `tui --help` available.
+  Server exits 2 and Headless exits 1 with
+  `permission mode unavailable on this platform` for explicit Development and
+  Unrestricted modes; `server --peer-runtime` and `headless --stdio
+  --peer-stdio` exit 2 as unrecognized usage.
+- `python -B scripts/check-peer-contract.py` (Windows, offline): PASS — 76
+  cases, 5 negotiation, 9 ready checks.
+- Windows `scripts/test-release.py` could not run because that script imports
+  the Unix-only `pty`/`termios` modules; it is not part of the Windows release
+  job. The documented Windows Cargo native matrix was recorded in
+  [26l-windows.md](26l-windows.md) at `dd1364d1`; `git diff
+  --name-only dd1364d1..36ecd429 -- crates` is empty, and the current task
+  rebuilt and exercised the final versioned Windows packages above.
+
 ## Open items / not claimed
 
+- Windows interactive desktop/WebView2/tray and real MXC component acceptance
+  remain unrun in this environment; the packed launcher, MXC-free checks and
+  package/runtime verification above passed, while the opt-in pinned MXC ZIP
+  check and packaged desktop handoff still require the separately delivered
+  component and a desktop session.
 - Final `0.7` beta version/tag freeze, clean rebuild off the final commit,
   repinning and repeat acceptance; no stable `0.7.0` release is planned in
   Task 26. A future stable release still requires Developer ID signing and
   the applicable notarization/stapling policy.
-- Windows native/CI build and interactive/MXC acceptance on new packages
-  (Linux Docker/VM results are recorded above).
 - Homebrew tap: public repository `immane/homebrew-tap` created 2027-01-02
   (`main`, initial README). Push generated `nxa.rb` / `nxa-runtime.rb` and run
   actual tap install once release tag/assets are available.
