@@ -46,18 +46,17 @@ modification et d'exécuter les vérifications. Dans le terminal, appuyez sur
 commande. Le même runtime Rust propulse ces deux interfaces et les applications
 de bureau.
 
-**[La v0.7.0-beta.0 est la bêta/préversion publiée de la Task 26](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
+**[La v0.7.0-beta.0 est la version bêta publiée de la Task 26 et GitHub Latest](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
 Elle ajoute la frontière figée entre cœur et extensions, les trois modes de
 permission locaux (Strict, Development et Unrestricted sélectionné par
 l'opérateur) ainsi que la matrice de paquets de la bêta 0.7 ; aucune version
-stable `0.7.0` n'est prévue. GitHub Latest reste `v0.6.1-beta` (non-préversion),
-donc l'installateur curl/PowerShell par défaut continue de récupérer
-`v0.6.1-beta` ; téléchargez `v0.7.0-beta.0` depuis sa page de version ou
-installez-le via Homebrew. Sous macOS et Linux, vous pouvez inspecter un
-projet, modifier plusieurs fichiers, exécuter des vérifications et corriger les
-échecs sans installer Docker, ni plugins, ni SDK. Une mise à niveau depuis la
-v0.6.0-beta conserve votre configuration, vos sessions revision-6 enregistrées
-et vos autorisations de plugins. Voir les
+stable `0.7.0` n'est prévue. Les installateurs curl/PowerShell par défaut et
+Homebrew récupèrent `v0.7.0-beta.0` ; `v0.6.1-beta` reste la version précédente.
+Sous macOS et Linux, vous pouvez inspecter un projet, modifier plusieurs
+fichiers, exécuter des vérifications et corriger les échecs sans installer
+Docker, ni plugins, ni SDK. Une mise à niveau depuis la v0.6.0-beta conserve
+votre configuration, vos sessions revision-6 enregistrées et vos autorisations
+de plugins. Voir les
 [notes de version v0.7.0-beta.0](../releases/v0.7.0-beta.0.md).
 
 > **Windows Beta :** Windows x64 natif reste une bêta restreinte : les sessions
@@ -268,14 +267,14 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 ## Premiers pas
 
 **Vous effectuez une mise à niveau ?** Lisez les [notes de version v0.7.0-beta.0](../releases/v0.7.0-beta.0.md)
-pour la bêta 0.7 et les [notes v0.6.1-beta](../releases/v0.6.1-beta.md) pour le
-canal GitHub Latest. Les sessions revision-6 existantes, la configuration et
-les autorisations de plugins restent compatibles depuis la v0.6.0-beta ; les
+(GitHub Latest actuel) et les [notes v0.6.1-beta](../releases/v0.6.1-beta.md)
+pour la version précédente. Les sessions revision-6 existantes, la configuration
+et les autorisations de plugins restent compatibles depuis la v0.6.0-beta ; les
 stockages de sessions anciens, mixtes ou marqués `.migration.json` sont refusés
 sans modification :
 [sauvegardez l'ancien stockage et repartez de zéro](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Le stockage actuel n'importe ni ne convertit les anciens instantanés, et le refus
-laisse les anciens fichiers intacts. La ligne bêta 0.7 reste une préversion ;
+laisse les anciens fichiers intacts. La ligne 0.7 reste une version bêta ;
 ses relevés d'extraction, de compatibilité et de migration se trouvent dans le
 [relevé de version 26M](../tasks/evidence/26m-release.md) et la
 [matrice de capacités](../tasks/evidence/26m-capability-matrix.md).
@@ -292,13 +291,11 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Les installateurs récupèrent les derniers artefacts terminaux hors préversion
-de GitHub Latest (actuellement `v0.6.1-beta`) et vérifient leurs sommes de
-contrôle SHA-256. Comme `v0.7.0-beta.0` est marqué comme préversion, téléchargez
-explicitement ses artefacts terminaux depuis la page de version ou installez-le
-via Homebrew. Sous macOS et Linux, l'installateur place `nxa` dans
-`~/.local/bin`. Avant de démarrer la TUI, enregistrez votre dossier de projet
-dans le catalogue de projets du serveur ou
+Les installateurs récupèrent les artefacts terminaux GitHub Latest
+(actuellement `v0.7.0-beta.0`) et vérifient leurs sommes de contrôle SHA-256.
+Sous macOS et Linux, l'installateur place `nxa` dans `~/.local/bin`. Avant de
+démarrer la TUI, enregistrez votre dossier de projet dans le catalogue de
+projets du serveur ou
 [associez l'espace de travail par défaut dans `tui.json`](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
 La TUI a besoin de cette association pour ouvrir l'historique partagé.
 
@@ -323,8 +320,8 @@ CLI/headless/API Server. Seul le DMG Full macOS est soumis à la stricte limite
 de disquette de `< 1 474 560` octets ; les paquets minimaux et server+web+tui
 sont mesurés sans elle. Les artefacts `0.7.0-beta.0` sont publiés sur la
 [page de version](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0) et
-les formules Homebrew dans `immane/tap` ; GitHub Latest reste `v0.6.1-beta`
-car la version 0.7 est une préversion.
+les formules Homebrew dans `immane/tap` ; `v0.7.0-beta.0` est GitHub Latest et
+aucune version stable `0.7.0` n'est prévue.
 
 | Plateforme | Paquet | Contenu | Démarrage |
 | --- | --- | --- | --- |
@@ -610,8 +607,8 @@ restent expérimentaux.
 
 ## État du projet
 
-**v0.7.0-beta.0 publiée (bêta/préversion de la Task 26).** La Task 26 est
-complète jusqu'à 26M ; la ligne `0.7` reste bêta/préversion et aucune version
+**v0.7.0-beta.0 publiée (bêta Task 26, GitHub Latest).** La Task 26 est
+complète jusqu'à 26M ; la ligne `0.7` reste une version bêta et aucune version
 stable `0.7.0` n'est prévue. La ligne fige le modèle de permissions local
 (Strict, Development et Unrestricted sélectionné par l'opérateur), la frontière
 cœur/extensions et le contrat peer-v2 avec un hôte de référence, ainsi que la
@@ -619,9 +616,9 @@ matrice de paquets de la bêta 0.7 (DMG Full macOS plus paquets
 minimal/server+web+tui avec formules Homebrew sur `immane/tap`, `.tar.gz`
 minimal/server+web+tui Linux, `.tar.gz` minimal Windows plus ZIP portable Full,
 et WebVM i686 inchangée ; Container omis des paquets par défaut jusqu'à la
-Task 29). GitHub Latest reste `v0.6.1-beta` (non-préversion) pour les
-installateurs par défaut ; `v0.7.0-beta.0` est un téléchargement explicite de
-préversion et une installation Homebrew. Le contrôle d'extensions au niveau
+Task 29). GitHub Latest est `v0.7.0-beta.0`, donc les installateurs par défaut
+et Homebrew récupèrent cette version ; `v0.6.1-beta` reste la version précédente.
+Le contrôle d'extensions au niveau
 application reste expérimental et optionnel ; l'hôte de production et les
 paquets first-party relèvent des Tasks 27+, la parité Windows étant confiée à
 la Task 26W. Voir [statut de la Task 26](../tasks/26-final-core-boundary-and-freeze.md),

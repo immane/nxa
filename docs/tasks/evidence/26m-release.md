@@ -1,9 +1,10 @@
 # Task 26M — final beta artifacts, acceptance and release record
 
-**Status:** M0–M7 complete for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02:
-`v0.7.0-beta.0` is published as a GitHub prerelease with the exact 22 reviewed
-bytes, Homebrew formulae are published and installed/verified, and M5 and M7
-independent reviews are **PASS**. README/translation publication updates and
+**Status:** M0–M7 complete for the `v0.7.0-beta.0` beta release on 2027-01-02:
+`v0.7.0-beta.0` is published as GitHub Latest (release updated
+`2027-01-02T10:03:03Z`: `prerelease: false`, previously `true` at publication)
+with the exact 22 reviewed bytes, Homebrew formulae are published and
+installed/verified, and M5 and M7 independent reviews are **PASS**. README/translation publication updates and
 Task 26 closure wording are on post-release docs commits `d91ed71f` and
 `c1e8c288`, merged to `main` via closure PR #226 as merge commit
 `576d643f179fd0594cabc2d7a50a98f7e68c6ae9`; the temporary orchestration plan
@@ -23,7 +24,7 @@ and local implementation notes are in
 ## Freeze and build provenance
 
 - Version/tag: workspace `0.7.0-beta.0`, Python SDK `0.7.0b0`, annotated tag
-  `v0.7.0-beta.0` (GitHub prerelease). No stable promotion.
+  `v0.7.0-beta.0` (GitHub Latest beta release). No stable promotion.
 - Source revision for all 22 artifacts:
   `e0558d6a9f2fa04aa7be443dc423bdf3448c3183` on
   `fix/website-manual-provider-setup`, checked out cleanly by every job. The
@@ -374,19 +375,21 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   the retry with explicit glob expansion succeeded. Release ID `507459371`,
   URL <https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0>, published
   `2027-01-02T09:49:17Z`, `target_commitish: main`, `draft: false`,
-  `prerelease: true`, 22 assets; no stable `0.7.0` release exists. The release
-  body contains the workflow-format `## SHA-256` block with all 11 asset
-  sidecars.
+  22 assets; no stable `0.7.0` release exists. At publication the GitHub
+  `prerelease` flag was `true`; the post-publication release-channel update
+  below records the subsequent change to GitHub Latest/`prerelease: false`. The
+  release body contains the workflow-format `## SHA-256` block with all 11
+  asset sidecars.
 - **Downloaded-byte verification:** all 22 assets were downloaded from the
   published release into a fresh directory; their SHA-256 hashes match the
   staged reviewed bytes and all 11 sidecars exactly. Release API asset digests
   match the manifest table above.
-- **Latest/installer check:** `GET /repos/immane/nxa/releases/latest` after
-  publication still resolves to `v0.6.1-beta` (`prerelease: false`, fixed-name
-  assets and sidecars present); the default curl/PowerShell installer remains
-  on `v0.6.1-beta` while `v0.7.0-beta.0` is an explicit prerelease/Homebrew
-  download, matching the release notes. The Vercel deploy hook was not
-  triggered manually.
+- **Latest/installer check (at publication):**
+  `GET /repos/immane/nxa/releases/latest` immediately after publication still
+  resolved to `v0.6.1-beta` (`prerelease: false`, fixed-name assets and
+  sidecars present). This was superseded by the post-publication
+  release-channel update below, which made `v0.7.0-beta.0` GitHub Latest. The
+  Vercel deploy hook was not triggered manually.
 - **Homebrew:** tap `immane/homebrew-tap` commit
   `2670fdecf95d04a3a878caf5666c35a263d0e6cf` publishes `Formula/nxa.rb`,
   `Formula/nxa-runtime.rb` and updated README. On macOS 26.3.1 arm64:
@@ -405,6 +408,30 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   Dependency Graph, CI and Windows port workflows were also triggered. The
   Vercel deploy hook was not triggered manually. M7 final audit result and
   post-release docs merge are recorded below.
+
+## Post-publication release-channel update (observed 2027-01-03)
+
+- The maintained release metadata now reports `v0.7.0-beta.0` as GitHub
+  **Latest** with `prerelease: false`, `draft: false`,
+  `published_at: 2027-01-02T09:49:17Z`, `updated_at: 2027-01-02T10:03:03Z`,
+  `target_commitish: main`, and the same 22 assets. All 22 asset names, sizes
+  and SHA-256 digests are identical to the publication manifest above; the
+  annotated tag/commit are unchanged. Logs:
+  `dist/26m-final/logs/release-metadata-latest.json` and
+  `latest-updated-release.json`.
+- Default installer behavior was rechecked with a temporary `HOME`: local
+  `scripts/get.sh` downloaded
+  `https://github.com/immane/nxa/releases/latest/download/nxa-darwin-arm64.tgz`
+  and reported `nxa 0.7.0-beta.0`. The default curl/PowerShell installers now
+  fetch `v0.7.0-beta.0`; `v0.6.1-beta` remains the previous release and no
+  stable `0.7.0` release exists. Log:
+  `dist/26m-final/logs/installer-latest-check.log`.
+- Documentation and release body were updated to match: README and all nine
+  translations, `docs/releases/v0.7.0-beta.0.md`, the GitHub release body
+  (notes text only; release flags/assets/tag unchanged; API `updated_at`
+  `2027-01-02T17:21:31Z`), Task 26 status/closure and this record now state
+  GitHub Latest = `v0.7.0-beta.0` and that the default installers fetch it. The
+  historical publication facts above remain recorded as they occurred.
 
 ## Independent review (M5)
 
@@ -456,8 +483,10 @@ Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
 
 - **M5 independent review:** **PASS** (initial PASS WITH CONDITIONS resolved by
   focused recheck on 2027-01-02).
-- **M6 publication:** complete and verified on 2027-01-02 (prerelease, exact
-  22 bytes, Homebrew tap/install; see above).
+- **M6 publication:** complete and verified on 2027-01-02 (exact 22 bytes,
+  Homebrew tap/install); the release was subsequently marked GitHub Latest
+  with `prerelease: false` while assets/tag stayed identical (see
+  post-publication update above).
 - **M7 final audit and cleanup:** **PASS** after focused recheck; post-release
   docs closure PR #226 merged to `main` as `576d643f`; temporary plan file
   deleted and confirmed absent.

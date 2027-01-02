@@ -41,7 +41,7 @@
 
 让 nxa 追踪缺陷、解释代码库，或做出修改并运行检查。在终端中，按 **Tab** 可在 **Plan** 和 **Build** 之间切换。在 Web 客户端中，选择 **Read only** 即可在不编辑文件或执行命令的情况下进行调查。同一个 Rust 运行时同时驱动这两种界面和桌面应用。
 
-**[v0.7.0-beta.0 是已发布的 Task 26 Beta/预发行版本](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)**。它引入了冻结的核心与扩展边界、三种本地权限模式（Strict、Development 以及由操作员选择的 Unrestricted），以及 0.7 Beta 软件包矩阵；目前不计划发布稳定版 `0.7.0`。GitHub Latest 仍为 `v0.6.1-beta`（非预发行版本），因此默认的 curl/PowerShell 安装程序会继续获取 `v0.6.1-beta`；请从其发布页面下载 `v0.7.0-beta.0`，或通过 Homebrew 安装。在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复失败。从 v0.6.0-beta 升级时，现有配置、已保存的 revision-6 会话和插件授权都会保留。请参阅 [v0.7.0-beta.0 发布说明](../releases/v0.7.0-beta.0.md)。
+**[v0.7.0-beta.0 是已发布的 Task 26 Beta 版本，也是 GitHub Latest](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)**。它引入了冻结的核心与扩展边界、三种本地权限模式（Strict、Development 以及由操作员选择的 Unrestricted），以及 0.7 Beta 软件包矩阵；目前不计划发布稳定版 `0.7.0`。默认的 curl/PowerShell 安装程序和 Homebrew 都会获取 `v0.7.0-beta.0`；`v0.6.1-beta` 仍是上一个版本。在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复失败。从 v0.6.0-beta 升级时，现有配置、已保存的 revision-6 会话和插件授权都会保留。请参阅 [v0.7.0-beta.0 发布说明](../releases/v0.7.0-beta.0.md)。
 
 > **Windows Beta：** 原生 Windows x64 目前仍是受限 Beta：TUI 和 Headless 会话只能读取和列出文件；桌面/Windows Beta Server 增加了有界搜索、新建文件以及固定形态的 MXC PowerShell；尚不支持 `host_patch`、覆盖写、Skills、Helpers、插件、后台任务、container、peer runtime 或 Development/Unrestricted 模式。桌面启动器还依赖 WebView2 和单独分发的固定版本 MXC 组件。原生 Windows 与 macOS/Linux 的功能对等属于冻结后的平台工作，也是原地处理 NTFS checkout 时获得完整功能的路径。Windows Beta 可在 NTFS 上原地使用上述受限工具集。当前如需完整功能，请使用 macOS/Linux 包；WSL2 可以对存放在 WSL ext4 文件系统的仓库运行 Linux x86_64 包，但 `/mnt/c` 上的 NTFS checkout 并不是经过验证的完整功能路径。详见 [Windows 包说明](../../packaging/windows/README.md)。
 
@@ -166,7 +166,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 开始使用
 
-**升级？** 请阅读 [v0.7.0-beta.0 发布说明](../releases/v0.7.0-beta.0.md)了解 0.7 Beta，并阅读 [v0.6.1-beta 说明](../releases/v0.6.1-beta.md)了解 GitHub Latest 渠道。来自 v0.6.0-beta 的现有 revision-6 会话、配置和插件授权仍然兼容；旧的、混合的或带有 `.migration.json` 标记的会话存储会被拒绝且不作修改：[备份旧存储并重新开始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。当前存储不会导入或转换旧快照，拒绝时旧文件保持不变。0.7 Beta 系列仍为预发行版本；其提取、兼容性与迁移记录见 [26M 发布记录](../tasks/evidence/26m-release.md)和[能力矩阵](../tasks/evidence/26m-capability-matrix.md)。
+**升级？** 请阅读 [v0.7.0-beta.0 发布说明](../releases/v0.7.0-beta.0.md)（当前 GitHub Latest）以及 [v0.6.1-beta 说明](../releases/v0.6.1-beta.md)（上一个版本）。来自 v0.6.0-beta 的现有 revision-6 会话、配置和插件授权仍然兼容；旧的、混合的或带有 `.migration.json` 标记的会话存储会被拒绝且不作修改：[备份旧存储并重新开始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。当前存储不会导入或转换旧快照，拒绝时旧文件保持不变。0.7 系列仍为 Beta 版本；其提取、兼容性与迁移记录见 [26M 发布记录](../tasks/evidence/26m-release.md)和[能力矩阵](../tasks/evidence/26m-capability-matrix.md)。
 
 **终端 · macOS Apple Silicon / Linux x86_64**
 
@@ -180,7 +180,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-安装程序会从 GitHub Latest 获取最新的非预发行终端资源（当前为 `v0.6.1-beta`）并验证其 SHA-256 校验和。由于 `v0.7.0-beta.0` 被标记为预发行版本，请从发布页面显式下载其终端资源，或通过 Homebrew 安装。在 macOS 和 Linux 上，安装程序会将 `nxa` 放入 `~/.local/bin`。启动 TUI 前，请先在服务器的项目目录中注册你的项目文件夹，或[在 `tui.json` 中映射默认工作区](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要此映射才能打开共享历史记录。
+安装程序会获取 GitHub Latest 的终端资源（当前为 `v0.7.0-beta.0`）并验证其 SHA-256 校验和。在 macOS 和 Linux 上，安装程序会将 `nxa` 放入 `~/.local/bin`。启动 TUI 前，请先在服务器的项目目录中注册你的项目文件夹，或[在 `tui.json` 中映射默认工作区](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要此映射才能打开共享历史记录。
 
 在项目中运行 `nxa`，选择 **Free (Auto)** 或连接提供商，然后试试：*“追踪这个项目的启动流程，并告诉我应该在哪里添加测试。”* 使用 `:connect` 或 `/connect` 添加提供商，使用 `:model` 切换模型。`nxa sessions list` 会显示已保存的会话（在 Windows 上使用 `.\nxa-cli.exe sessions list --project <checkout> --json`）。在 Windows 上，TUI 和桌面端使用私有的 revision-6 检出存储；旧的、混合的或不受支持的快照布局会被拒绝且不作修改，可以备份后重置。
 
@@ -189,7 +189,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 ### 软件包与手动下载
 
-`0.7` Beta 软件包矩阵将完整的桌面 App、server+web+tui 终端/浏览器包以及最小化的 CLI/headless/Server API 包区分开来。只有 macOS Full DMG 受严格的 `< 1,474,560` 字节软盘门槛限制；minimal 和 server+web+tui 则在不套用该门槛的情况下计量。`0.7.0-beta.0` 产物已发布在[发布页面](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)上，Homebrew 公式已发布在 `immane/tap` 中；由于 0.7 是预发行版本，GitHub Latest 仍为 `v0.6.1-beta`。
+`0.7` Beta 软件包矩阵将完整的桌面 App、server+web+tui 终端/浏览器包以及最小化的 CLI/headless/Server API 包区分开来。只有 macOS Full DMG 受严格的 `< 1,474,560` 字节软盘门槛限制；minimal 和 server+web+tui 则在不套用该门槛的情况下计量。`0.7.0-beta.0` 产物已发布在[发布页面](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)上，Homebrew 公式已发布在 `immane/tap` 中；`v0.7.0-beta.0` 是 GitHub Latest，且目前不计划发布稳定版 `0.7.0`。
 
 | 平台 | 软件包 | 内容 | 启动 |
 | --- | --- | --- | --- |
@@ -369,7 +369,7 @@ sequenceDiagram
 
 ## 项目状态
 
-**v0.7.0-beta.0 已发布（Task 26 Beta/预发行版本）。** Task 26 已完成至 26M；`0.7` 系列仍为 Beta/预发行版本，目前不计划发布稳定版 `0.7.0`。该系列冻结了本地权限模型（Strict、Development 和由操作员选择的 Unrestricted）、核心/扩展边界及带参考宿主的 peer-v2 契约，以及 0.7 Beta 软件包矩阵（macOS Full DMG，加上 minimal/server+web+tui 软件包以及 `immane/tap` 的 Homebrew 公式，Linux minimal/server+web+tui `.tar.gz`，Windows minimal `.tar.gz` 加上 Full 便携 ZIP，以及保持不变的 i686 WebVM；Container 在 Task 29 之前从默认软件包中省略）。GitHub Latest 仍为 `v0.6.1-beta`（非预发行版本），供默认安装程序使用；`v0.7.0-beta.0` 是显式下载的预发行版本，也可通过 Homebrew 安装。应用级扩展控制仍属实验性且需显式启用；生产宿主和第一方软件包属于 Task 27 及后续任务，Windows 功能对等已移交给 Task 26W。参见 [Task 26 状态](../tasks/26-final-core-boundary-and-freeze.md)、[26M 发布记录](../tasks/evidence/26m-release.md)、[能力矩阵](../tasks/evidence/26m-capability-matrix.md)、[最新已发布版本的发布说明](../releases/v0.7.0-beta.0.md)以及[参与贡献指南](../../CONTRIBUTING.md)。
+**v0.7.0-beta.0 已发布（Task 26 Beta，GitHub Latest）。** Task 26 已完成至 26M；`0.7` 系列仍为 Beta 版本，目前不计划发布稳定版 `0.7.0`。该系列冻结了本地权限模型（Strict、Development 和由操作员选择的 Unrestricted）、核心/扩展边界及带参考宿主的 peer-v2 契约，以及 0.7 Beta 软件包矩阵（macOS Full DMG，加上 minimal/server+web+tui 软件包以及 `immane/tap` 的 Homebrew 公式，Linux minimal/server+web+tui `.tar.gz`，Windows minimal `.tar.gz` 加上 Full 便携 ZIP，以及保持不变的 i686 WebVM；Container 在 Task 29 之前从默认软件包中省略）。GitHub Latest 是 `v0.7.0-beta.0`，因此默认安装程序和 Homebrew 都会获取它；`v0.6.1-beta` 仍是上一个版本。应用级扩展控制仍属实验性且需显式启用；生产宿主和第一方软件包属于 Task 27 及后续任务，Windows 功能对等已移交给 Task 26W。参见 [Task 26 状态](../tasks/26-final-core-boundary-and-freeze.md)、[26M 发布记录](../tasks/evidence/26m-release.md)、[能力矩阵](../tasks/evidence/26m-capability-matrix.md)、[最新已发布版本的发布说明](../releases/v0.7.0-beta.0.md)以及[参与贡献指南](../../CONTRIBUTING.md)。
 
 ### 测试与证据
 
