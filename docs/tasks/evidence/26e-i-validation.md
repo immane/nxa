@@ -1,5 +1,7 @@
 # Task 26E–26I implementation validation
 
+**Historical snapshot:** This document records implementation validation at the time of the 26E–26I joint review. Its implementation and host-boundary scope were accepted for code/task purposes (see final review below); the checkboxes were later marked complete and subsequent 26J–26M work is recorded in the Task 26 document and the 26J–26M evidence records. Statements below such as "checkboxes remain unchecked" and "26J–26M have not started" describe this historical snapshot.
+
 This is implementation evidence for joint review, not acceptance of Task 26.
 The Task 26E–26I checkboxes remain unchecked until the joint security and
 acceptance review and final distribution gates complete.

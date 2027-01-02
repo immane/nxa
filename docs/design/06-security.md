@@ -1,6 +1,6 @@
 # Security and Trust Boundaries
 
-Status: Draft design. Host authorization is implemented; `host_exec` currently uses the platform sandbox backend when the real-files tools mode is enabled. This is not a general untrusted-plugin boundary.
+Status: Design and implemented boundaries for the `0.7` beta. Host authorization is implemented; `host_exec` uses the platform sandbox backend in Strict/Development and the explicit native adapter only in operator-selected Unrestricted (C3 removes the configured bearer variable). This is not a general untrusted-plugin boundary.
 
 ## Trust Model
 
@@ -72,7 +72,7 @@ limits. In particular, sharing a guest with the operator does not protect
 control credentials in an inherited environment. Selecting Unrestricted
 does not delegate the operator's authority to a peer or child.
 
-## Planned approval and profile rules
+## Approval and profile rules
 
 For [Task 26](../tasks/26-final-core-boundary-and-freeze.md#standalone-defaults-and-extension-responsibilities),
 apply the operator's execution policy, the caller's grants, the parent

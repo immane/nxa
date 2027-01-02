@@ -22,8 +22,10 @@ and local implementation notes are in
   `v0.7.0-beta.0` (annotated tag, prerelease). No stable promotion.
 - Source revision for all 22 artifacts:
   `e0558d6a9f2fa04aa7be443dc423bdf3448c3183` on
-  `fix/website-manual-provider-setup`; clean checkout with empty tracked diff
-  and no untracked files in every manifest.
+  `fix/website-manual-provider-setup`, checked out cleanly by every job. The
+  Unix terminal archive manifests record `source_dirty: false` and an empty
+  tracked diff; Windows manifests record only `build_revision`; assets without
+  manifests rely on the CI checkout logs (see manifest provenance below).
 - Workflow: [`.github/workflows/release.yml`](../../../.github/workflows/release.yml)
   `workflow_dispatch` build-only run
   [`53272720901`](https://github.com/immane/nxa/actions/runs/53272720901)
@@ -45,8 +47,9 @@ and local implementation notes are in
     `164982122847` (08:48:33–08:56:06Z, artifact `18456452930` created
     08:56:01Z, expires 2027-01-09T08:55:59Z) success; `linux-sandbox` job
     `164984548015` (08:56:09–08:56:22Z) success. The successful attempt-1 jobs
-    were carried forward without rerunning; attempt-2 job records preserve
-    their original 08:32 start times and runner jobs.
+    were carried forward without rerunning; for those carried-forward jobs the
+    attempt-2 API records preserve the original 08:32 start times and runner
+    jobs.
   - The exact downloaded files are under
     `dist/26m-final/run-53272720901-final/raw/`; the 22-file publication
     staging directory is `dist/26m-final/release-assets/` (ignored by Git).
@@ -73,15 +76,17 @@ and local implementation notes are in
 - CI logs are local under `dist/26m-final/logs/ci-*.log`.
 - Post-build commits in this record change documentation and evidence only.
   Product Rust source changed in 0 files between the accepted 26L candidate
-  `64a35c3f` and `e0558d6a`; the packaging/script delta is limited to the 26M
-  files listed in [26m-prerequisites.md](26m-prerequisites.md#m2--implementation-changes)
-  and rechecked by `scripts/test-release.py`.
+  `64a35c3f` and `e0558d6a` (`git diff --name-only 64a35c3f..e0558d6a -- 'crates/**/*.rs'`);
+  the packaging/script delta is limited to the 26M files listed in
+  [26m-prerequisites.md](26m-prerequisites.md#m2--implementation-changes) and
+  rechecked by `scripts/test-release.py`.
 
 ## Final artifact manifest
 
-All 22 files (11 assets + 11 `.sha256` sidecars) were downloaded from attempt
-2 and every sidecar verified. Archive and enclosed payload digests are
-distinct. Signing: macOS payloads/DMG are ad-hoc signed; Linux/WebVM are
+All 22 files (11 assets + 11 `.sha256` sidecars) were downloaded from run
+`53272720901` after attempt 2 completed (Linux/Windows/WebVM bytes from
+attempt 1, macOS bytes from attempt 2) and every sidecar verified. Archive and
+enclosed payload digests are distinct. Signing: macOS payloads/DMG are ad-hoc signed; Linux/WebVM are
 unsigned; Windows beta packages are unsigned with static CRT.
 
 | Asset | Features / contents | Bytes | SHA-256 | Enclosed payload (bytes / SHA-256) |
@@ -207,9 +212,11 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   from clean `e0558d6a` (static CRT, WebView2 SDK `1.0.4314.35`; Full uses
   default `tui,web,app` plus `windows-beta`) and verified:
   `check-windows-package.py` (manifest, checksum, file hashes, PE subsystems,
-  CLI version `0.7.0-beta.0`), `check-release-cli.py` on Full/minimal (no
-  simulation markers, configuration, one-shot/Headless/TUI dispatch or
-  disabled refusal), and `check-windows-sessions.py` on Full (revision-6
+  CLI version `0.7.0-beta.0`), `check-terminal-package.py` on the minimal
+  archive (sidecar, manifest, files, modes, PE payload and host match),
+  `check-release-cli.py` on Full/minimal (no simulation markers,
+  configuration, one-shot/Headless/TUI dispatch or disabled refusal), and
+  `check-windows-sessions.py` on Full (revision-6
   listing, inspection, deletion preview, stale token, TUI source-policy
   refusal, restart continuation, legacy refusal). Log lines are recorded in
   `dist/26m-final/logs/ci-windows-x64.log`.
@@ -272,27 +279,41 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
 ## M6 publication plan (requires explicit authorization)
 
 - **Tag target and main reachability:** merge this branch into `main` through a
-  pull request after M5 recheck; tag `v0.7.0-beta.0` is an annotated tag on the
+  pull request using a **true merge commit** (`--merge`, never squash or
+  rebase) after M5 recheck; tag `v0.7.0-beta.0` is an annotated tag on the
   resulting `main` merge commit (exact commit SHA recorded before tagging and
   in the M7 addendum). The tag target is a later documentation/evidence-only
-  commit after build source `e0558d6a`; verify
-  `git diff --name-only e0558d6a..<tag>` contains only docs/evidence files and
-  that `docs/releases/v0.7.0-beta.0.md` is present at the tag.
+  commit after build source `e0558d6a`; before tagging verify
+  `git merge-base --is-ancestor e0558d6a <tag>` succeeds,
+  `git diff --name-only e0558d6a..<tag>` contains only docs/evidence files, and
+  `docs/releases/v0.7.0-beta.0.md` is present at the tag.
 - **Prevent a fresh tag-triggered build:** `.github/workflows/release.yml` runs
   on `push: tags: v*` and would rebuild and publish from its own bytes. Before
   creating the tag, temporarily disable the workflow
   (`gh workflow disable release.yml -R immane/nxa`), create the annotated tag
-  at the approved `main` commit, confirm no new `Release` workflow run starts,
-  and create the release from the 22 reviewed staged files. Re-enable the
-  workflow (`gh workflow enable release.yml -R immane/nxa`) immediately after
-  release creation and record both commands and the absence of any new Release
-  run.
-- **Publication command and notes:** append the same `## SHA-256` fenced block
-  of all 11 sidecars in sorted order that `.github/workflows/release.yml`
+  at the approved `main` commit and push it explicitly
+  (`git tag -a v0.7.0-beta.0 -m "nxa v0.7.0-beta.0" <main-commit> &&
+  git push origin refs/tags/v0.7.0-beta.0`), confirm no new `Release` workflow
+  run starts, and create the release from the 22 reviewed staged files.
+  Re-enable the workflow (`gh workflow enable release.yml -R immane/nxa`)
+  immediately after release creation and record both commands and the absence
+  of any new Release run.
+- **Pre-flight GitHub Latest check:** before tagging, query
+  `GET /repos/immane/nxa/releases/latest` and confirm it resolves to
+  `v0.6.1-beta` with `prerelease: false` and has the fixed-name
+  `nxa-darwin-arm64.tgz`, `nxa-linux-x64.tgz`, `nxa-windows-x64.exe` and
+  `nxa-i686-linux-musl` assets plus sidecars. Observed on 2027-01-02:
+  `v0.6.1-beta`, `prerelease: false`, `draft: false`, all four fixed-name
+  assets and sidecars present. If this changes before release, revise the
+  release notes' "Default installer channel" paragraph before tagging.
+- **Publication command and notes:** verify the staging directory contains
+  exactly 22 files and all sidecars pass; append the same `## SHA-256` fenced
+  block of all 11 sidecars in sorted order that `.github/workflows/release.yml`
   generates to a temporary copy of `docs/releases/v0.7.0-beta.0.md`, then run
   from `dist/26m-final/release-assets/`:
 
   ```sh
+  test "$(find . -maxdepth 1 -type f | wc -l)" -eq 22
   gh release create v0.7.0-beta.0 --verify-tag --prerelease \
     --title "nxa v0.7.0-beta.0" --notes-file <release-notes-with-hashes> \
     nxa-0.7.0-beta.0-* nxa-darwin-arm64.tgz* nxa-linux-x64.tgz* \

@@ -18,7 +18,7 @@ on-demand process startup, shutdown, revocation and crash isolation. Own
 configuration, per-extension limits, handler ordering, bounded event fan-out,
 gap reporting and optional local replay. Keep operator credentials and
 human approvals outside extension processes. An ordinary hook cannot act
-as a [delegated decision provider](../design/06-security.md#planned-approval-and-profile-rules).
+as a [delegated decision provider](../design/06-security.md#approval-and-profile-rules).
 
 **Acceptance:** activate two extensions alongside an independent client.
 Stop, stall and revoke one without interrupting the others. Removing the host

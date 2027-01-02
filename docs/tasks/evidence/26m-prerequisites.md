@@ -25,8 +25,10 @@ beta/prerelease; no stable `0.7.0` release is planned in Task 26.
   user and no `bwrap` initially. An ordinary `nxa` user was created and
   source/archive copies were placed under `/home/nxa`. Interactive/MXC
   desktop verification is not available in this environment. Linux build and
-  verification results and the final native Windows 11 package/runtime
-  results are below; interactive Windows/MXC acceptance remains open.
+  verification results and the historical native Windows 11 prerequisite
+  package/runtime results are below; the final `e0558d6a` Windows bytes are
+  recorded in [26m-release.md](26m-release.md), and interactive Windows/MXC
+  acceptance remains open.
 - `kiro-cli` (Claude Opus 5.5 read-only reviewer) and `opencode` are installed;
   the 26M independent review and publish verification are recorded in
   [26m-release.md](26m-release.md).
@@ -230,8 +232,9 @@ final `e0558d6a` release bytes; logs under `dist/26m-windows/logs/`):
   the Unix-only `pty`/`termios` modules; it is not part of the Windows release
   job. The documented Windows Cargo native matrix was recorded in
   [26l-windows.md](26l-windows.md) at `dd1364d1`; `git diff
-  --name-only dd1364d1..36ecd429 -- crates` is empty, and the current task
-  rebuilt and exercised the final versioned Windows packages above.
+  --name-only dd1364d1..36ecd429 -- crates` is empty; the historical
+  prerequisite task rebuilt and exercised the `36ecd429` Windows packages
+  above (not the final `e0558d6a` release bytes).
 
 ## Historical open items (resolved or tracked by the final release record)
 

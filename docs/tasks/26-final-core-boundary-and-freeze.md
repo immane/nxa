@@ -139,7 +139,7 @@ without a host. Task 26 proves the public interfaces with a minimal peer;
 | Agent profile: which role is active? | Normal and ReadOnly defaults, basic switching, run constraints and child lifecycle | Contribute instructions, select an allowed model, narrow tools and delegation | Markdown profiles, discovery, selectors, Plan, Review and multi-agent orchestration |
 | Skill: how should a task be performed? | Basic local loading and bounded instruction inclusion | Contribute attributed instructions within budget | Advanced discovery, recommendations, installation and updates |
 
-Use the [approval and profile rules](../design/06-security.md#planned-approval-and-profile-rules)
+Use the [approval and profile rules](../design/06-security.md#approval-and-profile-rules)
 for all four decisions. No LLM reviewer, profile catalog or production
 orchestrator is required to ship the `0.7` beta.
 
