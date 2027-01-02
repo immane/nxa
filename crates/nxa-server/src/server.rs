@@ -106,10 +106,16 @@ fn important_history_item(item: &nxa_core::ModelContextItem) -> bool {
     }
 }
 
+#[cfg(all(test, unix))]
+mod checkpoint_tests;
 #[cfg(unix)]
 #[path = "exploration.rs"]
 mod exploration;
 mod extension;
+mod lifecycle;
+#[cfg(unix)]
+pub(crate) mod peer;
+pub use lifecycle::{SessionHook, SessionLifecycle, SessionNotice};
 #[cfg(unix)]
 mod plugins;
 
@@ -239,6 +245,8 @@ impl ProviderPort for PerRunProvider {
 
 /// One web session: an owned runtime plus its unconsumed event receivers.
 pub struct Session {
+    lifecycle: Option<Arc<SessionLifecycle>>,
+    execution: Value,
     #[cfg(all(
         feature = "session-tasks-internal",
         any(target_os = "macos", target_os = "linux")
@@ -290,7 +298,7 @@ pub struct Session {
     /// Present only for a session created by the experimental extension
     /// adapter. It binds access to the exact live session instance, so a
     /// legacy save/restore or cleanup that reuses an ID cannot inherit it.
-    extension_owner: Mutex<Option<String>>,
+    extension_owner: Option<extension::Owner>,
     /// Recent runs whose events were consumed by the scoped SSE route. Their
     /// channel events cannot be replayed; a second scoped or legacy attach
     /// must fail explicitly instead of waiting forever.
@@ -300,9 +308,12 @@ pub struct Session {
     /// alone, so an extension cannot inspect, observe, cancel or steer a
     /// trusted operator's run in the same session.
     extension_runs: Mutex<VecDeque<(RunId, ExtensionQueueScope)>>,
+    projections: Mutex<VecDeque<(RunId, Arc<extension::IndependentProjection>)>>,
 }
 
-const MAX_EXTENSION_RUNS: usize = 32;
+// Retain ownership for the grant's entire run budget, including earlier
+// pages of history. Never infer ownership from a saved session ID.
+const MAX_EXTENSION_RUNS: usize = nxa_extensions::control::MAX_GRANT_RUNS as usize;
 
 /// Per-session extension ownership carried by queued user prompts.
 #[derive(Clone)]
@@ -310,6 +321,32 @@ struct ExtensionQueueScope {
     token: String,
     installation: String,
     session: String,
+    profile: Option<nxa_extensions::profiles::ResolvedProfile>,
+    operation_scope: nxa_extensions::control::OperationScope,
+    operation_id: Option<String>,
+}
+
+/// Installed by the operator before serving. Resolve at admission, not when
+/// a queued run later reaches the head of its inbox.
+pub type ProfileResolver = dyn Fn(
+        &nxa_extensions::control::GrantView,
+        &str,
+        &str,
+    ) -> Option<nxa_extensions::profiles::ResolvedProfile>
+    + Send
+    + Sync;
+
+/// Trusted embedder hook for composing runtime-only host ports (for example
+/// a scoped context source or decision provider) onto each new session.
+pub type RuntimeComposer = dyn Fn(&SessionId, Runtime) -> Runtime + Send + Sync;
+
+fn host_api_error(message: &'static str) -> nxa_core::AgentError {
+    nxa_core::AgentError::new(
+        nxa_core::ErrorCategory::InvalidInput,
+        message,
+        nxa_core::RetryGuidance::DoNotRetry,
+    )
+    .expect("static host API diagnostic is valid")
 }
 
 type SessionInbox = PromptInbox<ExtensionQueueScope>;
@@ -649,6 +686,10 @@ impl Drop for Session {
             runtime.stop_explorations();
         }
         self.inbox_changed.notify_waiters();
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.publish(SessionNotice::Closed(self.session.clone()));
+            lifecycle.observe_close(self.session.clone());
+        }
     }
 }
 
@@ -723,9 +764,32 @@ pub struct Server {
     /// Optional catalog file. `None` keeps project additions in memory.
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
-    extension_control: Option<Arc<nxa_extensions::control::ExtensionControl>>,
+    #[cfg(unix)]
+    pub(crate) auth_token_env: Option<String>,
+    extension_control: Option<Arc<dyn extension::Adapter>>,
+    #[cfg(unix)]
+    peer_target: Option<(String, String)>,
+    #[cfg(unix)]
+    peer_decisions: Option<Arc<RuntimeComposer>>,
+    #[cfg(unix)]
+    peer_workspace: Option<peer::Workspace>,
+    #[cfg(unix)]
+    peer_controls: Vec<peer::BindingControl>,
+    lifecycle: Option<Arc<SessionLifecycle>>,
+    profile_resolver: Option<Arc<ProfileResolver>>,
+    runtime_composer: Option<Arc<RuntimeComposer>>,
+    host_backend: Option<String>,
+    host_tools: Vec<(
+        Arc<dyn nxa_core::ToolPort + Send + Sync>,
+        nxa_core::ToolAccess,
+    )>,
+    host_providers: HashMap<String, (String, Arc<dyn ProviderPort + Send + Sync>)>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    extension_before_submit_finish: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    extension_before_insert: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     extension_after_terminal_consumed: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -888,6 +952,8 @@ impl Server {
 
     fn catalog_root(&self) -> Option<&Path> {
         match &self.tools_mode {
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { root } => Some(root),
             ToolsMode::Development { root } | ToolsMode::RealFiles { root } => Some(root),
             #[cfg(all(unix, feature = "container"))]
             ToolsMode::Container { root, .. }
@@ -965,9 +1031,29 @@ impl Server {
             projects: Mutex::new(ProjectCatalog::default()),
             projects_path: None,
             auth_token: None,
+            #[cfg(unix)]
+            auth_token_env: None,
             extension_control: None,
+            #[cfg(unix)]
+            peer_target: None,
+            #[cfg(unix)]
+            peer_decisions: None,
+            #[cfg(unix)]
+            peer_workspace: None,
+            #[cfg(unix)]
+            peer_controls: Vec::new(),
+            lifecycle: None,
+            profile_resolver: None,
+            runtime_composer: None,
+            host_backend: None,
+            host_tools: Vec::new(),
+            host_providers: HashMap::new(),
             #[cfg(test)]
             extension_before_dispatch: None,
+            #[cfg(test)]
+            extension_before_submit_finish: None,
+            #[cfg(test)]
+            extension_before_insert: None,
             #[cfg(test)]
             extension_after_terminal_consumed: None,
             #[cfg(test)]
@@ -1169,6 +1255,9 @@ impl Server {
             if let ToolsMode::Development { root } = &mode {
                 Policy::development(root)?;
             }
+            if let ToolsMode::Unrestricted { root } = &mode {
+                Policy::unrestricted(root)?;
+            }
         }
         #[cfg(not(unix))]
         match &mode {
@@ -1182,6 +1271,11 @@ impl Server {
                         .into_agent_error(),
                 );
             }
+        }
+        if matches!(mode, ToolsMode::Disabled) && !self.host_tools.is_empty() {
+            return Err(host_api_error(
+                "configured host tools require enabled tools",
+            ));
         }
         self.tools_mode = mode;
         #[cfg(unix)]
@@ -1332,12 +1426,126 @@ impl Server {
     }
 
     /// Enables the experimental scoped extension adapter on this server.
-    /// Disabled by default; the binary has no flag that installs this state.
+    /// Disabled by default. The dedicated peer launcher uses the adapter
+    /// internally, without exposing the grant bridge on loopback.
     pub fn set_extension_control(
         &mut self,
         control: Arc<nxa_extensions::control::ExtensionControl>,
     ) {
-        self.extension_control = Some(control);
+        self.extension_control = Some(Arc::new(control));
+    }
+
+    pub fn set_extension_profiles(&mut self, resolver: Arc<ProfileResolver>) {
+        self.profile_resolver = Some(resolver);
+    }
+
+    /// Installs a trusted host composer for newly created session runtimes.
+    /// The host may attach context sources, decision providers or run hooks.
+    pub fn set_runtime_composer(&mut self, composer: Arc<RuntimeComposer>) {
+        self.runtime_composer = Some(composer);
+    }
+
+    /// Installs trusted external tool/backend ports with host-assigned access
+    /// categories and a bounded host backend label reported in execution
+    /// metadata. They join enabled tool assemblies without being discoverable
+    /// from configuration, workspace files or Plugin v2.
+    pub fn set_host_tools(
+        &mut self,
+        backend: impl Into<String>,
+        tools: Vec<nxa_core::ToolRegistration>,
+    ) -> Result<(), nxa_core::AgentError> {
+        let backend = backend.into();
+        if backend.is_empty()
+            || backend.len() > 64
+            || !backend
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return Err(host_api_error("host backend label is invalid"));
+        }
+        if !tools.is_empty() && matches!(self.tools_mode, ToolsMode::Disabled) {
+            return Err(host_api_error("host tools require enabled tools"));
+        }
+        self.host_backend = if tools.is_empty() {
+            None
+        } else {
+            Some(backend)
+        };
+        self.host_tools = tools.into_iter().map(|tool| tool.into_parts()).collect();
+        Ok(())
+    }
+
+    /// Installs a trusted external provider port bound to one explicit model
+    /// identity under a host-only identifier. A port is selected only for
+    /// that exact model; multiple models require distinct registrations and
+    /// ports. Reserved `@` IDs and configured-provider collisions in either
+    /// registration order are rejected.
+    pub fn set_host_provider(
+        &mut self,
+        id: impl Into<String>,
+        model: impl Into<String>,
+        provider: Arc<dyn ProviderPort + Send + Sync>,
+    ) -> Result<(), nxa_core::AgentError> {
+        let id = id.into();
+        if id.is_empty() || id.starts_with('@') || id.len() > 128 {
+            return Err(host_api_error("host provider id is invalid"));
+        }
+        let model = model.into();
+        if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
+            return Err(host_api_error("host provider model binding is invalid"));
+        }
+        if self
+            .config
+            .lock()
+            .expect("config lockable")
+            .provider(&id)
+            .is_some()
+        {
+            return Err(host_api_error(
+                "host provider id conflicts with configuration",
+            ));
+        }
+        if !provider.capabilities().text {
+            return Err(host_api_error("host provider must support text output"));
+        }
+        if self
+            .host_providers
+            .values()
+            .any(|(_, existing)| Arc::ptr_eq(existing, &provider))
+        {
+            return Err(host_api_error("host provider port is already registered"));
+        }
+        self.host_providers.insert(id, (model, provider));
+        Ok(())
+    }
+
+    fn host_provider(
+        &self,
+        id: &str,
+        model: Option<&str>,
+    ) -> Result<Option<Arc<dyn ProviderPort + Send + Sync>>, SessionError> {
+        let Some((allowed, provider)) = self.host_providers.get(id) else {
+            return Ok(None);
+        };
+        if self
+            .config
+            .lock()
+            .expect("config lockable")
+            .provider(id)
+            .is_some()
+        {
+            return Err(SessionError::new(
+                409,
+                "host provider id conflicts with configuration",
+            ));
+        }
+        if model != Some(allowed.as_str()) {
+            return Err(SessionError::new(
+                400,
+                "host provider model binding is invalid",
+            ));
+        }
+        Ok(Some(provider.clone()))
     }
 
     /// Opt into deterministic, unbound sessions for integration tests.
@@ -1460,9 +1668,10 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
     ) -> Result<String, SessionError> {
-        self.restore_session_owned(id, provider, model, project, delegation, None)
+        self.restore_session_owned(id, provider, model, project, delegation, None, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn restore_session_owned(
         &self,
         id: &str,
@@ -1470,13 +1679,56 @@ impl Server {
         model: Option<&str>,
         project: Option<&str>,
         delegation: bool,
-        extension_owner: Option<&str>,
+        extension_owner: Option<extension::Owner>,
+        lifecycle_checked: bool,
     ) -> Result<String, SessionError> {
         let Some(store) = self.session_store.clone() else {
             return Err(SessionError::new(409, "session persistence is not enabled"));
         };
         let session = SessionId::new(id)
             .map_err(|_| SessionError::new(400, "saved session identity is invalid"))?;
+        extension::check_owner(&extension_owner, &session)?;
+        let existing = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(id)
+            .cloned();
+        if let Some(existing) = &existing {
+            if extension_owner.is_some() {
+                return Err(SessionError::new(409, "session is already open"));
+            }
+            let extension_owned = existing.extension_owner.is_some();
+            if existing.provider.as_deref() != provider
+                || existing.model.as_deref() != model
+                || existing.project.as_deref() != project
+                || existing.delegation != delegation
+                || extension_owned
+            {
+                // A session is bound for its lifetime, but an idle runtime may
+                // be replaced under the same saved identity. Live work and SSE
+                // subscribers still refuse a silent rebinding. Rebuilding an
+                // extension-owned instance also drops its ownership stamp so a
+                // legacy restore with identical settings cannot inherit access.
+                if !self.session_is_reclaimable(existing) {
+                    return Err(SessionError::new(
+                        409,
+                        "session is active with different settings; retry after it is idle",
+                    ));
+                }
+            } else {
+                return Ok(id.to_owned());
+            }
+        }
+        // An already-open session returned above without publication. Gate
+        // actual restores before reading saved state or replacing an idle
+        // instance, and recheck ownership after the hook. HTTP routes that
+        // pre-gate before binding lookup pass `lifecycle_checked` so one
+        // restore invokes the hook once.
+        if !lifecycle_checked && let Some(lifecycle) = &self.lifecycle {
+            lifecycle.check(&self.handle, &session, true)?;
+        }
+        extension::check_owner(&extension_owner, &session)?;
         if store.indexed() {
             let (bound, _, _) = store
                 .saved_identity(&session)
@@ -1489,60 +1741,32 @@ impl Server {
                 ));
             }
         }
-        let existing = self
-            .sessions
-            .lock()
-            .expect("sessions lockable")
-            .get(id)
-            .cloned();
         if let Some(existing) = existing {
-            if extension_owner.is_some() {
-                return Err(SessionError::new(409, "session is already open"));
+            if !self.session_is_reclaimable(&existing) {
+                return Err(SessionError::new(
+                    409,
+                    "session is active with different settings; retry after it is idle",
+                ));
             }
-            let extension_owned = existing
-                .extension_owner
-                .lock()
-                .expect("extension owner lockable")
-                .is_some();
-            if existing.provider.as_deref() != provider
-                || existing.model.as_deref() != model
-                || existing.project.as_deref() != project
-                || existing.delegation != delegation
-                || extension_owned
-            {
-                // A session is bound for its lifetime, but an idle runtime may
-                // be replaced under the same saved identity. Live work and SSE
-                // subscribers still refuse a silent rebinding. Rebuilding an
-                // extension-owned instance also drops its ownership stamp so a
-                // legacy restore with identical settings cannot inherit access.
-                if !self.session_is_reclaimable(&existing) {
-                    return Err(SessionError::new(
-                        409,
-                        "session is active with different settings; retry after it is idle",
-                    ));
-                }
-                let removed = {
-                    let mut sessions = self.sessions.lock().expect("sessions lockable");
-                    let replaceable = sessions.get(id).is_some_and(|current| {
-                        Arc::ptr_eq(current, &existing)
-                            && Arc::strong_count(current) == 2
-                            && !*current.streaming.lock().expect("stream flag lockable")
-                    });
-                    replaceable.then(|| sessions.remove(id)).flatten()
-                };
-                let Some(removed) = removed else {
-                    return Err(SessionError::new(
-                        409,
-                        "session is active with different settings; retry after it is idle",
-                    ));
-                };
-                if let Some(run) = removed.last_run.lock().expect("last run lockable").clone() {
-                    self.record_model_use(run.as_str());
-                }
-                drop(removed);
-            } else {
-                return Ok(id.to_owned());
+            let removed = {
+                let mut sessions = self.sessions.lock().expect("sessions lockable");
+                let replaceable = sessions.get(id).is_some_and(|current| {
+                    Arc::ptr_eq(current, &existing)
+                        && Arc::strong_count(current) == 2
+                        && !*current.streaming.lock().expect("stream flag lockable")
+                });
+                replaceable.then(|| sessions.remove(id)).flatten()
+            };
+            let Some(removed) = removed else {
+                return Err(SessionError::new(
+                    409,
+                    "session is active with different settings; retry after it is idle",
+                ));
+            };
+            if let Some(run) = removed.last_run.lock().expect("last run lockable").clone() {
+                self.record_model_use(run.as_str());
             }
+            drop(removed);
         }
         if !store.indexed() && store.load_session(&session).is_err() {
             return Err(SessionError::new(404, "saved session was not found"));
@@ -1568,12 +1792,27 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
         restore: bool,
-        extension_owner: Option<&str>,
+        extension_owner: Option<extension::Owner>,
         task_completions: bool,
     ) -> Result<String, SessionError> {
         // Reserve capacity under the map lock, then release it before any
         // provider/container construction so existing sessions remain
         // cancellable while Docker is slow.
+        #[cfg(unix)]
+        if let Some((expected_provider, expected_model)) = &self.peer_target
+            && (project != Some(DEFAULT_PROJECT_ID)
+                || provider != Some(expected_provider.as_str())
+                || model != Some(expected_model.as_str()))
+        {
+            return Err(SessionError::new(403, "outside dedicated peer binding"));
+        }
+        #[cfg(unix)]
+        if extension_owner.is_some() && matches!(self.tools_mode, ToolsMode::Unrestricted { .. }) {
+            return Err(SessionError::new(
+                403,
+                "scoped sessions require an isolated execution domain",
+            ));
+        }
         self.cleanup_idle_sessions();
         let admission = {
             let sessions = self.sessions.lock().expect("sessions lockable");
@@ -1613,18 +1852,27 @@ impl Server {
         // checked against what this session actually dispatches to.
         let bound_provider = provider.map(str::to_owned);
         let bound_model = model.map(str::to_owned);
-        let provider = match provider {
+        let host_provider = provider
+            .map(|id| self.host_provider(id, model))
+            .transpose()?
+            .flatten();
+        let provider = match (provider, host_provider.clone()) {
             #[cfg(any(test, feature = "testing"))]
-            None if self.scripted => None,
-            None => {
+            (None, _) if self.scripted => None,
+            (None, _) => {
                 return Err(SessionError::new(
                     400,
                     "select Free or a configured provider",
                 ));
             }
-            Some(id) => Some(self.select_provider(id, model)?),
+            (Some(_), Some(_)) => None,
+            (Some(id), None) => Some(self.select_provider(id, model)?),
         };
         let token = session.as_str().to_owned();
+        if !restore && let Some(lifecycle) = &self.lifecycle {
+            lifecycle.check(&self.handle, &session, false)?;
+        }
+        extension::check_owner(&extension_owner, &session)?;
         let assembly = self.session_assembly(project_root.as_deref())?;
         #[cfg(all(
             feature = "session-tasks-internal",
@@ -1701,6 +1949,7 @@ impl Server {
         ) {
             (Some((adapter, binding)), Some(_), Some(root))
                 if delegation
+                    && !(self.peer_target.is_some() && self.host_backend.is_some())
                     && bound_provider.as_deref() != Some(nxa_config::presets::FREE.id)
                     && adapter.capabilities().text
                     && adapter.capabilities().tool_calls
@@ -1761,12 +2010,16 @@ impl Server {
         #[cfg(not(unix))]
         let helpers: Option<nxa_bootstrap::session::HelperRegistration> = None;
         let discovery_adapter = provider.map(|(adapter, _)| Arc::new(adapter));
-        let provider: Arc<dyn ProviderPort + Send + Sync> = match &discovery_adapter {
-            Some(adapter) => adapter.clone(),
-            #[cfg(any(test, feature = "testing"))]
-            None => Arc::new(PerRunProvider::new()),
-            #[cfg(not(any(test, feature = "testing")))]
-            None => return Err(SessionError::new(400, "provider required")),
+        let provider: Arc<dyn ProviderPort + Send + Sync> = if let Some(host) = host_provider {
+            host
+        } else {
+            match &discovery_adapter {
+                Some(adapter) => adapter.clone(),
+                #[cfg(any(test, feature = "testing"))]
+                None => Arc::new(PerRunProvider::new()),
+                #[cfg(not(any(test, feature = "testing")))]
+                None => return Err(SessionError::new(400, "provider required")),
+            }
         };
         let store =
             nxa_bootstrap::project_history(self.session_store.as_ref(), bound_project.as_deref())
@@ -1778,6 +2031,19 @@ impl Server {
             runtime
         } else {
             runtime.with_diagnostic_writer(std::io::stderr())
+        };
+        let runtime = if let Some(composer) = &self.runtime_composer {
+            composer(&session, runtime)
+        } else {
+            runtime
+        };
+        #[cfg(unix)]
+        let runtime = if let Some(compose) = &self.peer_decisions
+            && extension_owner.is_none()
+        {
+            compose(&session, runtime)
+        } else {
+            runtime
         };
         if self.auth_token.is_some() && extension_owner.is_none() {
             runtime.enable_web_reasoning();
@@ -1840,7 +2106,9 @@ impl Server {
                 ));
             }
         }
-        let entry = Arc::new(Session {
+        let mut entry = Session {
+            lifecycle: None,
+            execution: self.execution_report(),
             #[cfg(all(
                 feature = "session-tasks-internal",
                 any(target_os = "macos", target_os = "linux")
@@ -1873,10 +2141,11 @@ impl Server {
             last_run: Mutex::new(None),
             inbox: Mutex::new(SessionInbox::default()),
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
-            extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
+            extension_owner,
             scoped_observed: Mutex::new(VecDeque::new()),
             extension_runs: Mutex::new(VecDeque::new()),
-        });
+            projections: Mutex::new(VecDeque::new()),
+        };
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         #[cfg(all(
             feature = "session-tasks-internal",
@@ -1888,6 +2157,7 @@ impl Server {
         if sessions.contains_key(&token) {
             return Err(SessionError::new(409, "session is already open"));
         }
+        extension::check_owner(&entry.extension_owner, &entry.session)?;
         if let Some(id) = entry
             .project
             .as_deref()
@@ -1949,7 +2219,17 @@ impl Server {
                 bindings.entries = entries;
             }
         }
-        sessions.insert(token.clone(), entry);
+        extension::check_owner(&entry.extension_owner, &entry.session)?;
+        entry.lifecycle = self.lifecycle.clone();
+        let entry = Arc::new(entry);
+        sessions.insert(token.clone(), entry.clone());
+        if let Some(lifecycle) = &entry.lifecycle {
+            lifecycle.publish(if restore {
+                SessionNotice::Restored(entry.session.clone())
+            } else {
+                SessionNotice::Created(entry.session.clone())
+            });
+        }
         drop(sessions);
         drop(admission);
         Ok(token)
@@ -1975,9 +2255,11 @@ impl Server {
             windows_beta: self.windows_beta.as_ref(),
             desktop_launcher: self.desktop_launcher,
         };
-        #[cfg(all(unix, feature = "container"))]
-        let assembly = nxa_bootstrap::session::SessionAssembly::prepare_with_allocation(
+        let mut assembly = nxa_bootstrap::session::SessionAssembly::prepare_with_launch_options(
             request,
+            #[cfg(unix)]
+            self.auth_token_env.as_deref(),
+            #[cfg(all(unix, feature = "container"))]
             match (project_root, &self.catalog_containers) {
                 (Some(_), Some(manager)) => {
                     Some((manager, nxa_container::ContainerAllocation::Dedicated))
@@ -1988,17 +2270,22 @@ impl Server {
                     .map(|(manager, mode)| (manager, *mode)),
             },
         )?;
-        #[cfg(not(all(unix, feature = "container")))]
-        let assembly = nxa_bootstrap::session::SessionAssembly::prepare(request)?;
-        #[cfg(any(unix, test, feature = "testing"))]
-        let mut assembly = assembly;
         #[cfg(any(test, feature = "testing"))]
         if self.scripted && matches!(self.tools_mode, ToolsMode::Disabled) {
             assembly.tools = nxa_fakes::session_tools();
         }
         #[cfg(unix)]
-        if let Some(workspace) = assembly.workspace.as_deref() {
+        if self.peer_target.is_some() && self.host_backend.is_some() {
+            // External-only sessions must not retain local or Plugin v2 ports.
+            assembly.tools.clear();
+        } else if let Some(workspace) = assembly.workspace.as_deref() {
             self.register_plugins(workspace, &mut assembly.tools)?;
+        }
+        for (port, access) in &self.host_tools {
+            assembly.tools.push(nxa_core::ToolRegistration::classified(
+                Arc::clone(port),
+                *access,
+            ));
         }
         Ok(assembly)
     }
@@ -2019,6 +2306,12 @@ impl Server {
         ),
         SessionError,
     > {
+        if self.host_providers.contains_key(id) {
+            return Err(SessionError::new(
+                409,
+                "host provider id conflicts with configuration",
+            ));
+        }
         if id == nxa_config::presets::FREE.id && self.auth_token.is_none() {
             return Err(SessionError::new(
                 403,
@@ -2099,6 +2392,15 @@ impl Server {
         false
     }
 
+    fn session_json(&self, id: &str) -> Value {
+        serde_json::json!({
+            "session": id,
+            "execution": self.session(id).map(|s| s.execution.clone()),
+            "delegation": self.session_delegation(id),
+            "writable_helpers": self.session_writable_helpers(id),
+        })
+    }
+
     fn session_writable_helpers(&self, id: &str) -> bool {
         let session = self
             .sessions
@@ -2173,6 +2475,54 @@ impl Server {
             (CommandReply::Accepted, Some(snapshot))
                 if snapshot.lifecycle() != nxa_core::RunLifecycle::Active
         )
+    }
+
+    /// Host-only, non-destructive rewind. Return a new saved identity and
+    /// draft, never submit it or transfer authority from the original.
+    /// Restore the branch explicitly with fresh permissions to continue.
+    pub fn fork_before(
+        &self,
+        id: &str,
+        target: u64,
+        revision: u64,
+        head: u64,
+    ) -> Result<(String, nxa_session::rewind::EditablePrompt), SessionError> {
+        use nxa_session::rewind::{RewindRequest, Settlement};
+        let entry = self
+            .session(id)
+            .ok_or(SessionError::new(404, "session unavailable"))?;
+        let inbox = entry.inbox.lock().expect("inbox lockable");
+        if !inbox.waiting.is_empty()
+            || inbox.watching.is_some()
+            || !self.session_is_reclaimable(&entry)
+        {
+            return Err(SessionError::new(
+                409,
+                "settle active and queued work before branching",
+            ));
+        }
+        let runtime = entry.runtime.lock().expect("runtime lockable");
+        if self.handle.block_on(runtime.has_unconfirmed_work()) {
+            return Err(SessionError::new(409, "session has unconfirmed work"));
+        }
+        let store = runtime
+            .session_store_handle()
+            .filter(SessionStoreHandle::indexed)
+            .ok_or(SessionError::new(
+                409,
+                "indexed session persistence is required",
+            ))?;
+        let (token, destination) = new_session_identity()?;
+        let request = RewindRequest::new(target, revision, head, Settlement::Idle);
+        let draft = store
+            .fork_before(&entry.session, &destination, &request)
+            .map_err(|_| {
+                SessionError::new(
+                    409,
+                    "branch not confirmed; reconcile saved history before retrying",
+                )
+            })?;
+        Ok((token, draft))
     }
 
     fn cleanup_idle_sessions_at(&self, now: Instant) {
@@ -2257,23 +2607,32 @@ impl Server {
         let (request, response) = match http::read_request(&mut stream) {
             Ok(request) => {
                 if request.route_path().starts_with("/extensions/v1/")
-                    && let Some(control) = self.extension_control.as_ref()
+                    && let Some(adapter) = self.extension_control.as_ref()
                 {
+                    #[cfg(unix)]
+                    if self.peer_target.is_some() {
+                        return write_logged_response(
+                            &mut stream,
+                            Some(&request),
+                            &error_response(404, "unknown route"),
+                            started,
+                        );
+                    }
                     let response = if auth::authorize(&request, port, None, false).is_ok() {
-                        if request.method == "GET"
-                            && nxa_extensions::protocol::events_target(request.route_path())
-                                .is_some()
-                        {
-                            self.extension_events_route(&request, control, &mut stream)
-                        } else {
-                            Some(self.extension_route(&request, control))
-                        }
+                        adapter.route(self, &request, &mut stream)
                     } else {
                         Some(error_response(403, "host or origin is not allowed"))
                     };
                     if let Some(response) = response {
                         write_logged_response(&mut stream, Some(&request), &response, started);
                     }
+                    return;
+                }
+                #[cfg(not(feature = "web"))]
+                if request.method == "GET" && crate::web::requested_ui_path(request.route_path()) {
+                    let response =
+                        error_response(503, "web interface is unavailable in this build");
+                    write_logged_response(&mut stream, Some(&request), &response, started);
                     return;
                 }
                 let health = request.method == "GET" && request.route_path() == "/health";
@@ -2286,6 +2645,8 @@ impl Server {
                 let required = !public
                     && (self.auth_token.is_some()
                         || !matches!(self.tools_mode, ToolsMode::Disabled)
+                        || !self.host_tools.is_empty()
+                        || !self.host_providers.is_empty()
                         || !self
                             .config
                             .lock()
@@ -2322,10 +2683,27 @@ impl Server {
     /// Routes a parsed request. Returns `None` when the SSE loop took over
     /// the stream (headers already written); anything else is framed here.
     fn route(self: &Arc<Self>, request: &Request, stream: &mut TcpStream) -> Option<Response> {
-        if request.method == "GET"
-            && let Some(response) = crate::web::response(request.route_path())
+        #[cfg(unix)]
+        if self.peer_target.is_some()
+            && request.method == "POST"
+            && matches!(
+                request.path.as_str(),
+                "/peer/operator/restore" | "/peer/operator/transfer" | "/peer/operator/revoke"
+            )
         {
-            return Some(response);
+            return Some(peer::operator(self, request));
+        }
+        if request.method == "GET" {
+            if let Some(response) = crate::web::response(request.route_path()) {
+                return Some(response);
+            }
+            #[cfg(not(feature = "web"))]
+            if crate::web::requested_ui_path(request.route_path()) {
+                return Some(error_response(
+                    503,
+                    "web interface is unavailable in this build",
+                ));
+            }
         }
         let parsed: Value = if request.method == "POST" && request.route_path() == "/plugins" {
             match std::str::from_utf8(&request.body).ok().and_then(|text| {
@@ -2386,7 +2764,7 @@ impl Server {
             }
         }
         match route {
-            Route::Health => Some(json_response(200, body_json(crate::json::health_json()))),
+            Route::Health => Some(json_value_response(200, crate::json::health_json())),
             Route::DesktopLogin => {
                 let Some(code) = body_str(body, "code") else {
                     return Some(error_response(401, "desktop login failed"));
@@ -2394,10 +2772,7 @@ impl Server {
                 let Some(token) = self.redeem_desktop_login(code) else {
                     return Some(error_response(401, "desktop login failed"));
                 };
-                Some(json_response(
-                    200,
-                    body_json(serde_json::json!({ "token": token })),
-                ))
+                Some(json_value_response(200, serde_json::json!({ "token": token })))
             }
             Route::IssueDesktopLogin => {
                 let Some(code) = body_str(body, "code") else {
@@ -2434,11 +2809,7 @@ impl Server {
                 };
                 match self.create_session_inner(provider, model, project, delegation, task_completions) {
                     Ok(token) => {
-                        let mut reply = serde_json::json!({
-                            "session": token,
-                            "delegation": self.session_delegation(&token),
-                            "writable_helpers": self.session_writable_helpers(&token),
-                        });
+                        let mut reply = self.session_json(&token);
                         if task_completions {
                             reply["task_completions"] = Value::Bool(true);
                         }
@@ -2451,7 +2822,7 @@ impl Server {
                         if let Some(project) = project {
                             reply["project"] = Value::String(project.to_owned());
                         }
-                        Some(json_response(201, body_json(reply)))
+                        Some(json_value_response(201, reply))
                     }
                     Err(error) => Some(error_response(error.status(), error.message())),
                 }
@@ -2465,9 +2836,49 @@ impl Server {
                     Ok(delegation) => delegation,
                     Err(response) => return Some(response),
                 };
+                let success = |token: String, project: Option<&str>| {
+                    let mut reply = self.session_json(&token);
+                    reply["restored"] = Value::Bool(true);
+                    reply["project"] = serde_json::json!(project);
+                    json_value_response(200, reply)
+                };
+                let open_project = self
+                    .sessions
+                    .lock()
+                    .expect("sessions lockable")
+                    .get(session)
+                    .and_then(|existing| {
+                        (existing.extension_owner.is_none()
+                            && existing.provider.as_deref() == provider
+                            && existing.model.as_deref() == model
+                            && existing.delegation == delegation
+                            && (project.is_none() || project == existing.project.as_deref()))
+                        .then(|| existing.project.clone())
+                    });
+                if let Some(open_project) = open_project {
+                    return Some(
+                        match self.restore_session(
+                            session,
+                            provider,
+                            model,
+                            open_project.as_deref(),
+                            delegation,
+                        ) {
+                            Ok(token) => success(token, open_project.as_deref()),
+                            Err(error) => error_response(error.status(), error.message()),
+                        },
+                    );
+                }
+                let Ok(session_id) = SessionId::new(session) else {
+                    return Some(error_response(400, "invalid session"));
+                };
+                if let Some(lifecycle) = &self.lifecycle
+                    && let Err(error) = lifecycle.check(&self.handle, &session_id, true)
+                {
+                    return Some(error_response(error.status(), error.message()));
+                }
                 let binding = if let Some(store)=self.session_store.as_ref().filter(|s|s.indexed()){
-                    let Ok(id)=SessionId::new(session) else{return Some(error_response(400, "invalid session"))};
-                    match store.saved_identity(&id){
+                    match store.saved_identity(&session_id){
                         Ok(Some((project,_,_))) if project==DEFAULT_PROJECT_ID && self.catalog_root().is_none()=>Some(None),
                         Ok(Some((project,_,_)))=>Some(Some(project)),
                         Ok(None)=>return Some(error_response(404, "saved session was not found")),
@@ -2486,17 +2897,16 @@ impl Server {
                     return Some(error_response(409, "requested project conflicts with the saved project"));
                 }
                 let project = self.session_project(binding.as_ref().map_or(project, |bound| bound.as_deref()));
-                match self.restore_session(session, provider, model, project, delegation) {
-                    Ok(token) => Some(json_response(
-                        200,
-                        body_json(serde_json::json!({
-                            "session": token,
-                            "restored": true,
-                            "project": project,
-                            "delegation": self.session_delegation(&token),
-                            "writable_helpers": self.session_writable_helpers(&token),
-                        })),
-                    )),
+                match self.restore_session_owned(
+                    session,
+                    provider,
+                    model,
+                    project,
+                    delegation,
+                    None,
+                    true,
+                ) {
+                    Ok(token) => Some(success(token, project)),
                     Err(error) => Some(error_response(error.status(), error.message())),
                 }
             }
@@ -2558,9 +2968,7 @@ impl Server {
                     .expect("attachments lockable")
                     .stage(body);
                 Some(match result {
-                    Ok(()) => {
-                        json_response(201, body_json(serde_json::json!({"reply": "staged"})))
-                    }
+                    Ok(()) => json_value_response(201, serde_json::json!({"reply": "staged"})),
                     Err((status, message)) => error_response(status, message),
                 })
             }),
@@ -2580,20 +2988,39 @@ impl Server {
                 response
             }),
             Route::SideQuestion { session } => self.with_session(session, |entry| {
+                if entry.extension_owner.is_some() {
+                    return Some(error_response(
+                        403,
+                        "side questions are unavailable for extension-owned sessions",
+                    ));
+                }
                 let Some(provider) = entry.provider.as_deref() else {
                     return Some(error_response(409, "side questions need a configured model"));
                 };
-                let (adapter, _) = match self.select_provider(provider, entry.model.as_deref()) {
-                    Ok(selection) => selection,
+                let host_provider = match self.host_provider(provider, entry.model.as_deref()) {
+                    Ok(provider) => provider,
                     Err(error) => {
-                        return Some(error_response(error.status, error.message));
+                        return Some(error_response(error.status(), error.message()));
                     }
                 };
+                let provider_port: Arc<dyn ProviderPort + Send + Sync> =
+                    if let Some(host) = host_provider {
+                        host
+                    } else {
+                        let (adapter, _) =
+                            match self.select_provider(provider, entry.model.as_deref()) {
+                                Ok(selection) => selection,
+                                Err(error) => {
+                                    return Some(error_response(error.status, error.message));
+                                }
+                            };
+                        Arc::new(adapter)
+                    };
                 let runtime = match entry
                     .runtime
                     .lock()
                     .expect("runtime lockable")
-                    .with_provider(Arc::new(adapter))
+                    .with_provider(provider_port)
                 {
                     Ok(runtime) => runtime,
                     Err(_) => return Some(error_response(400, "provider capabilities do not satisfy runtime requirements")),
@@ -2604,22 +3031,18 @@ impl Server {
                         .handle
                         .block_on(runtime.side_question(&entry.session, question))
                     {
-                        Ok((answer, usage)) => json_response(
-                            200,
-                            body_json(serde_json::json!({
-                                "answer": answer, "usage": json::usage_json(&usage)
-                            })),
-                        ),
+                        Ok((answer, usage)) => json_value_response(200, serde_json::json!({
+                            "answer": answer, "usage": json::usage_json(&usage)
+                        })),
                         Err(error) => {
                             let status = match error.category() {
                                 nxa_core::ErrorCategory::InvalidInput => 400,
-                                nxa_core::ErrorCategory::ResourceLimit => 409,
+                                nxa_core::ErrorCategory::PermissionDenied => 403,
+                                nxa_core::ErrorCategory::ResourceLimit
+                                | nxa_core::ErrorCategory::UnsupportedCapability => 409,
                                 _ => 503,
                             };
-                            json_response(
-                                status,
-                                body_json(serde_json::json!({ "error": error.message() })),
-                            )
+                            json_value_response(status, serde_json::json!({ "error": error.message() }))
                         }
                     },
                 )
@@ -2640,7 +3063,7 @@ impl Server {
                         if !preview.edits.is_empty() {
                             value["edits"] = exploration::edits_json(&preview.edits);
                         }
-                        json_response(200, body_json(value))
+                        json_value_response(200, value)
                     },
                     None => error_response(404, "unknown helper"),
                 })
@@ -2774,13 +3197,10 @@ impl Server {
                                 serde_json::json!({"name": name, "directory": directory})
                             })
                             .collect();
-                        json_response(
-                            200,
-                            body_json(serde_json::json!({
-                                "items": items,
-                                "truncated": browse.truncated,
-                            })),
-                        )
+                        json_value_response(200, serde_json::json!({
+                            "items": items,
+                            "truncated": browse.truncated,
+                        }))
                     }
                     None => {
                         error_response(404, "project directory is unavailable")
@@ -2823,6 +3243,29 @@ impl Server {
         }
     }
 
+    /// Trusted operator action only. Reuse the authenticated task owner,
+    /// never an extension-owned runtime or a new command invocation.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub fn transfer_foreground(
+        &self,
+        session: &str,
+        run: &RunId,
+        call: &nxa_core::CallId,
+    ) -> Result<Value, SessionError> {
+        let entry = self
+            .task_session(session)
+            .map_err(|error| SessionError::new(error.status, "task authority unavailable"))?;
+        entry
+            .commands
+            .as_ref()
+            .ok_or(SessionError::new(403, "task authority unavailable"))?
+            .transfer_foreground(&entry.session, run, call)
+            .map_err(|error| SessionError::new(409, error.as_str()))
+    }
+
     /// Resolves a live session without refreshing its idle activity stamp.
     /// Task views are observational: polling them must not keep an idle
     /// session alive or bypass its revocation checks.
@@ -2838,13 +3281,7 @@ impl Server {
             .get(token)
             .cloned()
             .ok_or_else(|| error_response(404, "unknown session"))?;
-        if session
-            .extension_owner
-            .lock()
-            .expect("extension owner lockable")
-            .is_some()
-            || session.commands.is_none()
-        {
+        if session.extension_owner.is_some() || session.commands.is_none() {
             return Err(error_response(
                 403,
                 "task views are unavailable for this session",
@@ -3444,7 +3881,7 @@ impl Server {
             _ => return error_response(400, "task reasoning effort is invalid"),
         };
         let mut config = self.config.lock().expect("config lockable");
-        let result = self.apply_config_edit(&mut config, |next| -> Result<(), ConfigError> {
+        let result = self.apply_config_edit(&mut config, &|next| -> Result<(), ConfigError> {
             next.set_task_reasoning_effort(effort);
             Ok(())
         });
@@ -3454,10 +3891,34 @@ impl Server {
         json_response(200, body_json(summary(&config)))
     }
 
+    // Freeze the report with the backend, even if the embedding host later
+    // changes its default for new sessions.
+    fn execution_report(&self) -> Value {
+        if let Some(backend_id) = &self.host_backend {
+            return serde_json::json!({
+                "backend": "external",
+                "permission_mode": Value::Null,
+                "backend_id": backend_id,
+            });
+        }
+        let (backend, mode) = match &self.tools_mode {
+            ToolsMode::Disabled => ("none", None),
+            ToolsMode::RealFiles { .. } => ("local", Some("strict")),
+            ToolsMode::Development { .. } => ("local", Some("development")),
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { .. } => ("local", Some("unrestricted")),
+            #[allow(unreachable_patterns)]
+            _ => ("container", None),
+        };
+        serde_json::json!({"backend":backend, "permission_mode":mode})
+    }
+
     /// Reports the local real-tool mode, the reserved startup workspace, and
     /// operator-added projects. Container clients select by ID only.
     fn projects_body(&self) -> Vec<u8> {
         let (mode, enabled, default_root) = match &self.tools_mode {
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { root } => ("unrestricted", true, Some(root)),
             ToolsMode::Development { root } => ("development", true, Some(root)),
             #[cfg(unix)]
             ToolsMode::RealFiles { root } => ("strict", true, Some(root)),
@@ -4056,6 +4517,9 @@ impl Server {
         add_default: bool,
     ) -> Response {
         let provider_id = profile.id.as_str();
+        if self.host_providers.contains_key(provider_id) {
+            return error_response(409, "provider id conflicts with host provider");
+        }
         let edit = |fresh: &mut UserConfig| -> Result<Option<String>, ConfigError> {
             if add_default {
                 fresh.add_provider(profile.clone())?;
@@ -4230,15 +4694,14 @@ impl Server {
             return error_response(503, "server authentication is not configured");
         }
         let mut config = self.config.lock().expect("config lockable");
-        let existing = match self.apply_config_edit(
-            &mut config,
-            |fresh| -> Result<Option<ProviderProfile>, ConfigError> {
-                let existing = fresh.provider(id).cloned();
-                fresh.remove_provider(id)?;
-                Ok(existing)
-            },
-        ) {
-            Ok(existing) => existing,
+        let stored = match self.apply_config_edit(&mut config, &|fresh| {
+            let stored = matches!(
+                fresh.provider(id).map(|profile| &profile.credential),
+                Some(CredentialRef::Stored { provider }) if provider == id
+            );
+            fresh.remove_provider(id).map(|()| stored)
+        }) {
+            Ok(stored) => stored,
             Err(UpdateError::Edit(error)) => {
                 let status = match error.message() {
                     "provider is still referenced by a model" => 409,
@@ -4255,8 +4718,7 @@ impl Server {
         if self.windows_config.is_some() {
             return json_response(200, body_json(summary(&config)));
         }
-        if let Some(existing) = &existing
-            && matches!(&existing.credential, CredentialRef::Stored { provider } if provider == id)
+        if stored
             && let Some(path) = self.credentials_path()
             && remove_stored_credential_at(&path, id).is_err()
         {
@@ -4280,7 +4742,7 @@ impl Server {
             return error_response(400, "model id is invalid");
         }
         let mut config = self.config.lock().expect("config lockable");
-        let result = self.apply_config_edit(&mut config, |fresh| -> Result<String, &'static str> {
+        let result = self.apply_config_edit(&mut config, &|fresh| {
             let id = match requested {
                 Some(id) => id.to_owned(),
                 None => {
@@ -4383,7 +4845,7 @@ impl Server {
             return error_response(503, "server authentication is not configured");
         }
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |fresh| fresh.remove_model_and_references(id)) {
+        match self.apply_config_edit(&mut config, &|fresh| fresh.remove_model_and_references(id)) {
             Ok(()) => json_response(200, body_json(summary(&config))),
             Err(UpdateError::Edit(_)) => error_response(404, "model is unknown"),
             Err(_) => error_response(500, "configuration could not be saved"),
@@ -4401,7 +4863,7 @@ impl Server {
             }
         };
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |fresh| fresh.add_favourite(&id)) {
+        match self.apply_config_edit(&mut config, &|fresh| fresh.add_favourite(&id)) {
             Ok(()) => json_response(200, Self::favourites_body(&config)),
             Err(UpdateError::Edit(error)) if error.message() == "favourite list is full" => {
                 error_response(409, "favourite list is full")
@@ -4416,7 +4878,7 @@ impl Server {
     /// exist, which is why this is not the same refusal as `add_favourite`.
     fn remove_favourite(&self, model: &str) -> Response {
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |fresh| fresh.remove_favourite(model)) {
+        match self.apply_config_edit(&mut config, &|fresh| fresh.remove_favourite(model)) {
             Ok(()) => json_response(200, Self::favourites_body(&config)),
             Err(UpdateError::Edit(_)) => error_response(404, "favourite is unknown"),
             Err(_) => error_response(500, "configuration could not be saved"),
@@ -4430,10 +4892,11 @@ impl Server {
         body_json(serde_json::json!({ "favourites": config.favourites() }))
     }
 
+    // Share the locked read/modify/write path across edits with the same result type.
     fn apply_config_edit<T, E>(
         &self,
         config: &mut UserConfig,
-        edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
+        edit: &dyn Fn(&mut UserConfig) -> Result<T, E>,
     ) -> Result<T, UpdateError<E>> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if let Some(store) = &self.windows_config {
@@ -4656,6 +5119,22 @@ impl Server {
         }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
+        if let (Some(id), Some(scope)) = (&queue_id, extension_scope.as_ref())
+            && let Some(operation_id) = scope.operation_id.as_deref()
+            && inbox.waiting.iter().any(|waiting| {
+                &waiting.id == id
+                    && waiting
+                        .extension_scope
+                        .as_ref()
+                        .and_then(|scope| scope.operation_id.as_deref())
+                        .is_some_and(|existing| existing != operation_id)
+            })
+        {
+            return Some(error_response(
+                409,
+                "submission identity conflicts with queued operation",
+            ));
+        }
         if let Some(id) = &queue_id
             && let Some(decision) = inbox.repeat(
                 id,
@@ -4675,6 +5154,12 @@ impl Server {
             if !inbox.has_room(command.input.len()) {
                 return Some(error_response(409, INBOX_FULL_MESSAGE));
             }
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                return Some(error_response(
+                    401,
+                    "extension grant no longer authorizes queued work",
+                ));
+            }
             let receipt = {
                 let runtime = session.runtime.lock().expect("runtime lockable");
                 self.handle
@@ -4686,6 +5171,14 @@ impl Server {
                     "the run no longer accepts steering; send again to queue",
                 ));
             };
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref())
+                && receipt.withdraw()
+            {
+                return Some(error_response(
+                    401,
+                    "extension grant no longer authorizes queued work",
+                ));
+            }
             let response = inbox_steering(&id);
             inbox
                 .waiting
@@ -4705,6 +5198,12 @@ impl Server {
         {
             let response = match queue_id {
                 Some(id) => {
+                    if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                        return Some(error_response(
+                            401,
+                            "extension grant no longer authorizes queued work",
+                        ));
+                    }
                     let decision = inbox.push(
                         id.clone(),
                         InboxInput::User(command, skill, allow_helper_edits),
@@ -4746,6 +5245,7 @@ impl Server {
     fn start_inbox_head(self: &Arc<Self>, session: &Arc<Session>, id: &str) -> Response {
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.expire_children(Instant::now());
+        self.withdraw_revoked_prompts(session, &mut inbox);
         if let Some(PromptReceipt {
             state: PromptReceiptState::Started { run, .. },
             ..
@@ -4820,6 +5320,8 @@ impl Server {
                 if ready {
                     server.drain_inbox_locked(&session, &mut inbox);
                 } else if inbox.paused.is_some() {
+                    // A refused run pauses dispatch, not grant revocation.
+                    server.withdraw_revoked_prompts(&session, &mut inbox);
                     logging::event(
                         "inbox.paused",
                         format_args!(
@@ -4844,20 +5346,49 @@ impl Server {
         self.drain_inbox_locked(session, &mut inbox);
     }
 
+    fn withdraw_revoked_prompts(&self, session: &Arc<Session>, inbox: &mut SessionInbox) {
+        let mut removed = Vec::new();
+        inbox.waiting.retain(|entry| {
+            if entry
+                .extension_scope
+                .as_ref()
+                .is_some_and(|scope| !self.extension_queue_live(session, scope))
+            {
+                removed.push(entry.id.clone());
+                return false;
+            }
+            true
+        });
+        if !removed.is_empty() {
+            for id in removed {
+                inbox.remember(id, PromptReceiptState::Removed);
+            }
+            inbox.paused = Some("Extension grant no longer authorizes queued work.");
+            inbox.ready = false;
+            session.inbox_changed.notify_waiters();
+        }
+    }
+
     fn extension_queue_live(&self, session: &Arc<Session>, scope: &ExtensionQueueScope) -> bool {
         self.session(&scope.session)
             .is_some_and(|current| Arc::ptr_eq(&current, session))
             && Self::extension_owned(session, &scope.token)
-            && self.extension_control.as_ref().is_some_and(|control| {
-                control
-                    .authorize_session(
-                        &scope.token,
-                        &scope.installation,
-                        nxa_extensions::control::Operation::RunSubmit,
-                        &scope.session,
-                    )
-                    .is_ok()
-            })
+            && self
+                .extension_control
+                .as_ref()
+                .is_some_and(|adapter| adapter.live(scope))
+    }
+
+    fn extension_insertion_authorized(
+        &self,
+        session: &Arc<Session>,
+        scope: Option<&ExtensionQueueScope>,
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(gate) = &self.extension_before_insert {
+            gate();
+        }
+        scope.is_none_or(|scope| self.extension_queue_live(session, scope))
     }
 
     #[cfg(all(
@@ -5036,6 +5567,7 @@ impl Server {
 
     fn drain_inbox_locked(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut SessionInbox) {
         inbox.expire_children(Instant::now());
+        self.withdraw_revoked_prompts(session, inbox);
         if !inbox.ready || *session.streaming.lock().expect("stream flag lockable") {
             return;
         }
@@ -5169,6 +5701,13 @@ impl Server {
             {
                 if snapshot.lifecycle() == nxa_core::RunLifecycle::Active {
                     if queue_if_busy && let Some(id) = queue_id {
+                        if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                            drop(runtime);
+                            return error_response(
+                                401,
+                                "extension grant no longer authorizes queued work",
+                            );
+                        }
                         let decision = inbox.push(id.clone(), input, extension_scope.clone());
                         let response = inbox_decision_response(Some(&id), decision);
                         drop(runtime);
@@ -5187,57 +5726,85 @@ impl Server {
         }
         // IDs remain bound to the session; resolve their current settings for
         // this run without replacing the runtime or any of its session state.
-        let selection = match session.provider.as_deref() {
+        let host_provider = match session.provider.as_deref() {
             None => None,
-            Some(id) => match self.select_provider(id, session.model.as_deref()) {
-                Ok(selection) => Some(selection),
+            Some(id) => match self.host_provider(id, session.model.as_deref()) {
+                Ok(provider) => provider,
                 Err(error) => {
                     if !queue_if_busy {
                         inbox.paused = Some(error.message);
                     }
-                    return error_response(error.status, error.message);
+                    return error_response(error.status(), error.message());
                 }
             },
+        };
+        let selection = if host_provider.is_some() {
+            None
+        } else {
+            match session.provider.as_deref() {
+                None => None,
+                Some(id) => match self.select_provider(id, session.model.as_deref()) {
+                    Ok(selection) => Some(selection),
+                    Err(error) => {
+                        if !queue_if_busy {
+                            inbox.paused = Some(error.message);
+                        }
+                        return error_response(error.status, error.message);
+                    }
+                },
+            }
         };
         #[cfg(unix)]
         let parent = selection
             .as_ref()
             .map(|(adapter, binding)| (binding.clone(), adapter.supports_child_completion()));
-        let run_runtime = match selection {
-            Some((mut adapter, _)) => {
-                #[cfg(all(
-                    feature = "session-tasks-internal",
-                    any(target_os = "macos", target_os = "linux")
-                ))]
-                if session
-                    .commands
-                    .as_ref()
-                    .and_then(nxa_tools::SessionTasks::schedule)
-                    .is_some()
-                    && !adapter.supports_child_completion()
-                {
-                    return error_response(409, "command completion delivery unavailable");
-                }
-                let mut cache = session
-                    .discovery_adapter
-                    .lock()
-                    .expect("discovery adapter lockable");
-                if let Some(previous) = cache.as_ref() {
-                    adapter.reuse_context_discovery(previous);
-                }
-                let adapter = Arc::new(adapter);
-                *cache = Some(adapter.clone());
-                match runtime.with_provider(adapter) {
-                    Ok(runtime) => runtime,
-                    Err(_) => {
-                        return error_response(
-                            400,
-                            "provider capabilities do not satisfy runtime requirements",
-                        );
-                    }
+        let run_runtime = if let Some(provider) = host_provider {
+            match runtime.with_provider(provider) {
+                Ok(runtime) => runtime,
+                Err(_) => {
+                    return error_response(
+                        400,
+                        "provider capabilities do not satisfy runtime requirements",
+                    );
                 }
             }
-            None => runtime.clone(),
+        } else {
+            match selection {
+                Some((mut adapter, _)) => {
+                    #[cfg(all(
+                        feature = "session-tasks-internal",
+                        any(target_os = "macos", target_os = "linux")
+                    ))]
+                    if session
+                        .commands
+                        .as_ref()
+                        .and_then(nxa_tools::SessionTasks::schedule)
+                        .is_some()
+                        && !adapter.supports_child_completion()
+                    {
+                        return error_response(409, "command completion delivery unavailable");
+                    }
+                    let mut cache = session
+                        .discovery_adapter
+                        .lock()
+                        .expect("discovery adapter lockable");
+                    if let Some(previous) = cache.as_ref() {
+                        adapter.reuse_context_discovery(previous);
+                    }
+                    let adapter = Arc::new(adapter);
+                    *cache = Some(adapter.clone());
+                    match runtime.with_provider(adapter) {
+                        Ok(runtime) => runtime,
+                        Err(_) => {
+                            return error_response(
+                                400,
+                                "provider capabilities do not satisfy runtime requirements",
+                            );
+                        }
+                    }
+                }
+                None => runtime.clone(),
+            }
         };
         let mut run_models = self.run_models.lock().expect("run model map lockable");
         if model.is_some() && run_models.len() >= MAX_USAGE_ASSOCIATIONS {
@@ -5279,6 +5846,17 @@ impl Server {
         });
         #[cfg(unix)]
         let allows_helper_edits = matches!(&input, InboxInput::User(_, _, true));
+        let (run_runtime, projection) = if let Some(scope) = &extension_scope {
+            let Some(adapter) = &self.extension_control else {
+                return error_response(403, "extension control unavailable");
+            };
+            match adapter.prepare(scope, run_runtime, session.model.as_deref()) {
+                Ok(prepared) => prepared,
+                Err(error) => return error,
+            }
+        } else {
+            (run_runtime, None)
+        };
         #[cfg(unix)]
         let reply = self.handle.block_on(async {
             match input {
@@ -5337,6 +5915,11 @@ impl Server {
             && reply.reply() == CommandReply::Busy
             && let (Some(id), Some(input @ InboxInput::User(..))) = (&queue_id, &original)
         {
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                drop(run_models);
+                drop(runtime);
+                return error_response(401, "extension grant no longer authorizes queued work");
+            }
             let decision = inbox.push(id.clone(), input.clone(), extension_scope);
             let response = inbox_decision_response(Some(id), decision);
             drop(run_models);
@@ -5374,6 +5957,20 @@ impl Server {
             );
             *session.last_run.lock().expect("last run lockable") = Some(run.clone());
             if let Some(scope) = extension_scope.as_ref() {
+                if let (Some(operation_id), Some(control)) = (
+                    scope.operation_id.as_deref(),
+                    self.extension_control.as_ref(),
+                ) && control
+                    .correlate_queued_run(&scope.operation_scope, operation_id, run.as_str())
+                    .is_err()
+                {
+                    // The run is already accepted. Keep the receipt replayable
+                    // without redispatch and report the missing correlation.
+                    logging::event(
+                        "extension.correlation_failed",
+                        format_args!("session={}", session.session.as_str()),
+                    );
+                }
                 let mut runs = session
                     .extension_runs
                     .lock()
@@ -5381,6 +5978,13 @@ impl Server {
                 runs.push_back((run.clone(), scope.clone()));
                 while runs.len() > MAX_EXTENSION_RUNS {
                     runs.pop_front();
+                }
+                if let Some(projection) = projection {
+                    let mut retained = session.projections.lock().expect("projections lockable");
+                    retained.push_back((run.clone(), projection));
+                    while retained.len() > MAX_RETAINED_STREAMS {
+                        retained.pop_front();
+                    }
                 }
             }
             if let (Some(id), Some(input)) = (queue_id, original) {
@@ -5492,10 +6096,11 @@ impl Server {
         let runtime = session.runtime.lock().expect("runtime lockable");
         let (response, snapshot) = self.handle.block_on(runtime.get_snapshot(command));
         match (response.reply(), snapshot) {
-            (CommandReply::Accepted, Some(snapshot)) => Some(json_response(
-                200,
-                body_json(crate::json::snapshot_json(&snapshot)),
-            )),
+            (CommandReply::Accepted, Some(snapshot)) => {
+                let mut reply = crate::json::snapshot_json(&snapshot);
+                reply["execution"] = session.execution.clone();
+                Some(json_response(200, body_json(reply)))
+            }
             (reply, _) => Some(json_response(
                 crate::json::reply_status(reply),
                 body_json(serde_json::json!({ "reply": crate::json::reply_name(reply) })),
@@ -5830,7 +6435,7 @@ impl Server {
             return;
         }
         let mut config = self.config.lock().expect("config lockable");
-        match self.apply_config_edit(&mut config, |next| next.record_use(&model)) {
+        match self.apply_config_edit(&mut config, &|next| next.record_use(&model)) {
             Ok(()) => {}
             Err(UpdateError::Edit(error)) => {
                 eprintln!("nxa-server: model usage was not recorded ({error})");
@@ -6460,6 +7065,10 @@ fn json_response(status: u16, body: Vec<u8>) -> Response {
     Response::new(status, "application/json", body)
 }
 
+fn json_value_response(status: u16, body: Value) -> Response {
+    json_response(status, body_json(body))
+}
+
 #[cfg(all(
     feature = "session-tasks-internal",
     any(target_os = "macos", target_os = "linux")
@@ -6697,11 +7306,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn native_selection_cannot_grant_scoped_sessions_or_change_a_live_report() {
+        let (mut server, _runtime) = server_with_gated_config();
+        let token = server.create_session().unwrap();
+        server
+            .set_tools_mode(ToolsMode::Unrestricted {
+                root: std::env::temp_dir(),
+            })
+            .unwrap();
+        assert_eq!(server.session(&token).unwrap().execution["backend"], "none");
+        assert_eq!(server.execution_report()["permission_mode"], "unrestricted");
+        let result = server.build_session(
+            SessionId::new("scoped-native").unwrap(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            Some(Box::new(|_, _| true)),
+            false,
+        );
+        assert_eq!(result.unwrap_err().status(), 403);
+        assert!(server.session("scoped-native").is_none());
+    }
+
+    #[test]
     fn tools_settings_are_atomic_and_rejected_with_sessions_or_reservations() {
         let (mut server, _runtime) = server_with_gated_config();
         assert_eq!(server.tools_settings, ToolsSettings::default());
         let settings = ToolsSettings {
             network_access: false,
+            permission_mode: None,
             list_entry_limit: 1,
             search_file_bytes: 4,
         };
@@ -7439,6 +8075,120 @@ mod tests {
     }
 
     #[test]
+    fn restore_lifecycle_gate_skips_already_open_and_gates_real_restores() {
+        use nxa_core::hooks::{HookFailure, HookPoint, HookRegistration};
+        use nxa_core::{
+            ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-server-restore-lifecycle-{}-{nonce}",
+            std::process::id()
+        ));
+        let session = SessionId::new("sess-web-restore-lifecycle").unwrap();
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    1,
+                    Vec::new(),
+                    WEB_PROFILE,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        writer
+            .append_source_items(
+                &session,
+                &RunId::new("run-restore-lifecycle").unwrap(),
+                &[ModelContextItem::user_text("saved task").unwrap()],
+            )
+            .unwrap();
+        drop(writer);
+        drop(store);
+
+        let (mut server, runtime) = server_with_gated_config();
+        server.set_session_store(SessionStoreHandle::new(Box::new(
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
+        )));
+        let token = server
+            .restore_session(session.as_str(), None, None, None, true)
+            .unwrap_or_else(|error| panic!("initial restore: {}", error.message()));
+        assert_eq!(token, session.as_str());
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::with_default_timeout(
+                "restore-gate",
+                HookPoint::BeforeSessionRestore,
+                true,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+        server.set_session_lifecycle(Arc::new(SessionLifecycle::new(vec![hook], tx).unwrap()));
+
+        let first = server.sessions.lock().unwrap()[&token].clone();
+        assert_eq!(
+            server
+                .restore_session(session.as_str(), None, None, None, true)
+                .unwrap_or_else(|error| panic!("matching restore: {}", error.message())),
+            token,
+            "matching restore of a live session is not a new publication"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        *first.streaming.lock().unwrap() = true;
+        let error = server
+            .restore_session(session.as_str(), None, None, Some(DEFAULT_PROJECT_ID), true)
+            .unwrap_err();
+        assert_eq!(error.status(), 409);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        *first.streaming.lock().unwrap() = false;
+        assert!(Arc::ptr_eq(
+            &first,
+            &server.sessions.lock().unwrap()[&token]
+        ));
+        drop(first);
+
+        let error = server
+            .restore_session(session.as_str(), None, None, Some(DEFAULT_PROJECT_ID), true)
+            .unwrap_err();
+        assert_eq!(error.status(), 403);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let retained = server.sessions.lock().unwrap().get(&token).cloned();
+        assert!(
+            retained
+                .as_ref()
+                .is_some_and(|entry| entry.project.is_none())
+        );
+
+        let error = server
+            .restore_session("sess-missing-restore", None, None, None, true)
+            .unwrap_err();
+        assert_eq!(error.status(), 403);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        drop(retained);
+        drop(server);
+        drop(runtime);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn submit_storage_failure_reports_recovery_error_without_minting_a_run() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -8010,6 +8760,315 @@ mod tests {
         (server, runtime)
     }
 
+    #[test]
+    fn session_gates_refuse_before_publication_and_close_never_waits_for_a_reader() {
+        use nxa_core::hooks::{HookFailure, HookPoint, HookRegistration};
+        let (mut server, _runtime) = server_with_gated_config();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let failed = |point| SessionHook {
+            registration: HookRegistration::with_default_timeout("session-check", point, true)
+                .unwrap(),
+            invoke: Arc::new(|_| Box::pin(async { Err(HookFailure::Disconnected) })),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![failed(HookPoint::BeforeSessionCreate)], tx.clone())
+                .unwrap(),
+        ));
+        assert!(server.create_session().is_err());
+        assert!(server.sessions.lock().unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+        let lifecycle = Arc::new(
+            SessionLifecycle::new(vec![failed(HookPoint::BeforeSessionRestore)], tx).unwrap(),
+        );
+        server.set_session_lifecycle(lifecycle.clone());
+        let token = server.create_session().unwrap();
+        let id = SessionId::new(&token).unwrap();
+        assert!(lifecycle.check(&server.handle, &id, true).is_err());
+        server.sessions.lock().unwrap().remove(&token).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), SessionNotice::Created(id));
+        assert_eq!(lifecycle.lost_notices(), 1);
+    }
+
+    #[test]
+    fn closing_a_session_runs_the_close_review_detached() {
+        use nxa_core::hooks::{HookOutcome, HookPoint, HookRegistration};
+
+        let (mut server, _runtime) = server_with_gated_config();
+        let (reports, received) = std::sync::mpsc::sync_channel(1);
+        let hook = SessionHook {
+            registration: HookRegistration::new("close", HookPoint::SessionClose, false, 5_000)
+                .unwrap(),
+            invoke: Arc::new(|_| {
+                Box::pin(async {
+                    Ok(HookOutcome::Suggest {
+                        text: "release session".into(),
+                    })
+                })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0)
+                .unwrap()
+                .with_reports(reports),
+        ));
+        let token = server.create_session().unwrap();
+        let session = server.sessions.lock().unwrap().remove(&token).unwrap();
+        let id = session.session.clone();
+        drop(session);
+        let (target, point, resolution) = received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("close report");
+        assert_eq!((target, point), (id, HookPoint::SessionClose));
+        assert_eq!(resolution.suggestions[0].text(), "release session");
+    }
+
+    #[test]
+    fn restore_routes_gate_before_reading_saved_identity() {
+        use nxa_core::hooks::{HookFailure, HookPoint, HookRegistration};
+
+        let (mut server, _runtime) = server_with_gated_config();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::new(
+                "restore",
+                HookPoint::BeforeSessionRestore,
+                true,
+                5_000,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0).unwrap(),
+        ));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap().0;
+        let request = Request {
+            method: "POST".into(),
+            path: "/sessions/sess-restore-gate/restore".into(),
+            headers: HashMap::new(),
+            body: b"{}".to_vec(),
+        };
+        let response = Arc::new(server)
+            .route(&request, &mut stream)
+            .expect("restore route response");
+        assert_eq!(response.status, 403);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let (control, token) = {
+            let control = Arc::new(nxa_extensions::control::ExtensionControl::new());
+            control.set_now(0).unwrap();
+            let token = control
+                .issue(nxa_extensions::control::GrantSpec {
+                    principal: "planner".into(),
+                    installation: "a".repeat(64),
+                    generation: 1,
+                    project: "default".into(),
+                    models: vec!["m".into()],
+                    operations: std::collections::BTreeSet::from([
+                        nxa_extensions::control::Operation::SessionRestore,
+                    ]),
+                    max_sessions: 1,
+                    max_runs: 1,
+                    expires_ms: 10_000,
+                })
+                .unwrap();
+            (control, token)
+        };
+        let mut server = Server::scripted_for_tests(_runtime.handle().clone());
+        server.set_config(gated_config(), None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::new(
+                "restore",
+                HookPoint::BeforeSessionRestore,
+                true,
+                5_000,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0).unwrap(),
+        ));
+        server.set_extension_control(Arc::clone(&control));
+        let response = Arc::new(server).extension_route(
+            &extension_test_request(
+                "POST",
+                "/extensions/v1/sessions/sess-restore-gate/restore",
+                &token,
+                Some("restore-gate"),
+                r#"{"provider":"mock","model":"m"}"#,
+            ),
+            &control,
+        );
+        assert_eq!(response.status, 403);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "scoped restore must run the lifecycle gate before saved identity lookup"
+        );
+    }
+
+    #[test]
+    fn scoped_restore_replay_returns_before_a_later_gate_denial() {
+        use nxa_core::hooks::{HookFailure, HookOutcome, HookPoint, HookRegistration};
+        use nxa_core::{
+            ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore,
+        };
+        use std::sync::atomic::AtomicBool;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-server-scoped-replay-{}-{nonce}",
+            std::process::id()
+        ));
+        let session = "sess-scoped-replay";
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    SessionId::new(session).unwrap(),
+                    STORE_FORMAT_REVISION,
+                    1,
+                    Vec::new(),
+                    WEB_PROFILE,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        writer
+            .append_source_items(
+                &SessionId::new(session).unwrap(),
+                &RunId::new("run-scoped-replay").unwrap(),
+                &[ModelContextItem::user_text("saved task").unwrap()],
+            )
+            .unwrap();
+        drop(writer);
+        drop(store);
+
+        let (mut server, _runtime) = server_with_gated_config();
+        let mut config = UserConfig::default_config();
+        config
+            .add_provider(
+                ProviderProfile::new_with_protocol(
+                    "mock",
+                    "Mock",
+                    AdapterKind::Direct,
+                    nxa_config::ProtocolKind::ChatCompletions,
+                    Some("http://127.0.0.1:1/v1".to_owned()),
+                    CredentialRef::env_var("HOME").expect("credential ref"),
+                    "mock-model",
+                )
+                .expect("provider"),
+            )
+            .expect("provider admits");
+        config
+            .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
+            .expect("model admits");
+        server.set_config(config, None);
+        server
+            .set_tools_mode(ToolsMode::RealFiles {
+                root: directory.clone(),
+            })
+            .unwrap();
+        server.set_session_store(SessionStoreHandle::new(Box::new(
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
+        )));
+        let allowed = Arc::new(AtomicBool::new(true));
+        let hook_allowed = Arc::clone(&allowed);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::new(
+                "restore",
+                HookPoint::BeforeSessionRestore,
+                true,
+                5_000,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                let allowed = hook_allowed.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if allowed {
+                        Ok(HookOutcome::Continue)
+                    } else {
+                        Err(HookFailure::Disconnected)
+                    }
+                })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0).unwrap(),
+        ));
+        let control = Arc::new(nxa_extensions::control::ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let token = control
+            .issue(nxa_extensions::control::GrantSpec {
+                principal: "planner".into(),
+                installation: "a".repeat(64),
+                generation: 1,
+                project: "default".into(),
+                models: vec!["m".into()],
+                operations: std::collections::BTreeSet::from([
+                    nxa_extensions::control::Operation::SessionRestore,
+                ]),
+                max_sessions: 1,
+                max_runs: 1,
+                expires_ms: 50_000,
+            })
+            .unwrap();
+        server.set_extension_control(Arc::clone(&control));
+        let server = Arc::new(server);
+        let request = extension_test_request(
+            "POST",
+            &format!("/extensions/v1/sessions/{session}/restore"),
+            &token,
+            Some("restore-replay"),
+            r#"{"provider":"mock","model":"m"}"#,
+        );
+        let first = server.extension_route(&request, &control);
+        assert_eq!(
+            first.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        allowed.store(false, Ordering::SeqCst);
+        let replay = server.extension_route(&request, &control);
+        assert_eq!(
+            replay.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&replay.body)
+        );
+        assert_eq!(replay.body, first.body);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "replay must return before the fresh-dispatch lifecycle gate"
+        );
+        drop(server);
+        drop(_runtime);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     /// A JSON submit body naming the given optional selection fields.
     fn submit_body(provider: Option<&str>, model: Option<&str>) -> Value {
         let mut body = serde_json::Map::new();
@@ -8040,6 +9099,308 @@ mod tests {
         let config = server.config.lock().unwrap();
         assert!(config.provider("@free").is_none());
         assert!(config.model(model).is_none());
+    }
+
+    #[cfg(not(feature = "web"))]
+    #[test]
+    fn web_ui_is_explicitly_unavailable_without_web_feature() {
+        let (server, _runtime) = server_with_gated_config();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap().0;
+        let request = Request {
+            method: "GET".into(),
+            path: "/".into(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+        };
+        let response = Arc::new(server)
+            .route(&request, &mut stream)
+            .expect("disabled UI route response");
+        assert_eq!(response.status, 503);
+        assert!(
+            String::from_utf8_lossy(&response.body)
+                .contains("web interface is unavailable in this build")
+        );
+    }
+
+    #[test]
+    fn host_composer_provider_and_tools_are_trusted_server_installation_points() {
+        use nxa_core::{
+            EffectState, Evidence, ExecutionStatus, M0_REVISION, ToolCall, ToolContext, ToolId,
+            ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
+        };
+
+        struct HostProbeTool {
+            spec: ToolSpec,
+        }
+        impl ToolPort for HostProbeTool {
+            fn describe(&self) -> ToolSpec {
+                self.spec.clone()
+            }
+            fn execute(&self, _: &ToolCall, _: &ToolContext) -> ToolOutcome {
+                ToolOutcome::new(
+                    ExecutionStatus::Succeeded,
+                    EffectState::KnownApplied,
+                    Evidence::HostObserved,
+                    "probe",
+                    false,
+                )
+                .expect("static outcome")
+            }
+        }
+        let spec = ToolSpec::new(
+            ToolId::new("host_probe", M0_REVISION).expect("tool id"),
+            "host-injected probe",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        )
+        .expect("tool spec");
+        let tool = || ToolRegistration::read(Arc::new(HostProbeTool { spec: spec.clone() }));
+        let (mut server, runtime_handle) = server_with_gated_config();
+        assert!(server.set_host_tools("host-backend", vec![tool()]).is_err());
+        server
+            .set_tools_mode(ToolsMode::Development {
+                root: std::env::temp_dir(),
+            })
+            .unwrap();
+        server
+            .set_host_tools("host-backend", vec![tool()])
+            .expect("host tools install when tools are enabled");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        server.set_runtime_composer(Arc::new(move |session, runtime| {
+            assert_eq!(session.as_str(), "host-composed-session");
+            hook_calls.fetch_add(1, Ordering::SeqCst);
+            runtime
+        }));
+        let provider_a: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("answer-a")]));
+        let provider_b: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("answer-b")]));
+        assert!(
+            server
+                .set_host_provider("host-provider", "", provider_a.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("host-provider", "m\n", provider_a.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("host-provider", "m", provider_a.clone())
+                .is_ok()
+        );
+        assert!(
+            server
+                .set_host_provider("host-provider-b", "m-b", provider_b.clone())
+                .is_ok()
+        );
+        assert!(
+            server
+                .set_host_provider("host-provider-alias", "m-alias", provider_a.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("gated", "m", provider_a.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("@free", "m", provider_a.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("", "m", provider_a.clone())
+                .is_err()
+        );
+        let selected_a = match server.host_provider("host-provider", Some("m")) {
+            Ok(Some(provider)) => provider,
+            Ok(None) => panic!("host provider A is installed"),
+            Err(error) => panic!("host provider A lookup failed: {}", error.message()),
+        };
+        let selected_b = match server.host_provider("host-provider-b", Some("m-b")) {
+            Ok(Some(provider)) => provider,
+            Ok(None) => panic!("host provider B is installed"),
+            Err(error) => panic!("host provider B lookup failed: {}", error.message()),
+        };
+        assert!(Arc::ptr_eq(&selected_a, &provider_a));
+        assert!(Arc::ptr_eq(&selected_b, &provider_b));
+        assert!(server.host_provider("host-provider", Some("m-b")).is_err());
+        assert!(server.host_provider("host-provider-b", Some("m")).is_err());
+        let assembly = server
+            .session_assembly(None)
+            .unwrap_or_else(|error| panic!("assembly: {}", error.message()));
+        assert!(
+            assembly
+                .tools
+                .iter()
+                .any(|tool| tool.port().describe().id().name() == "host_probe"),
+            "trusted host tool must join session assembly"
+        );
+        assert_eq!(server.execution_report()["backend"], "external");
+        assert_eq!(server.execution_report()["permission_mode"], Value::Null);
+        assert_eq!(server.execution_report()["backend_id"], "host-backend");
+        let session = SessionId::new("host-composed-session").unwrap();
+        assert_eq!(
+            server
+                .build_session(
+                    session.clone(),
+                    Some("host-provider"),
+                    Some("other"),
+                    None,
+                    false,
+                    false,
+                    None,
+                    false,
+                )
+                .unwrap_err()
+                .status(),
+            400
+        );
+        server
+            .build_session(
+                session,
+                Some("host-provider"),
+                Some("m"),
+                None,
+                false,
+                false,
+                None,
+                false,
+            )
+            .unwrap_or_else(|error| panic!("host provider session builds: {}", error.message()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let entry = server
+            .session("host-composed-session")
+            .expect("host session published");
+        assert_eq!(entry.provider.as_deref(), Some("host-provider"));
+        assert_eq!(entry.model.as_deref(), Some("m"));
+        assert_eq!(entry.execution["backend"], "external");
+        assert_eq!(entry.execution["permission_mode"], Value::Null);
+        assert_eq!(entry.execution["backend_id"], "host-backend");
+        let runtime = entry
+            .runtime
+            .lock()
+            .unwrap()
+            .with_provider(selected_a)
+            .unwrap();
+        let (answer, _) = runtime_handle
+            .block_on(runtime.side_question(&entry.session, "which provider?"))
+            .unwrap();
+        assert_eq!(answer, "answer-a");
+        assert!(server.set_tools_mode(ToolsMode::Disabled).is_err());
+    }
+
+    #[test]
+    fn host_provider_requires_authentication_predicate() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::new(runtime.handle().clone());
+        let provider: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
+        server
+            .set_host_provider("host-provider", "m", provider)
+            .unwrap();
+        let server = Arc::new(server);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = {
+            let server = Arc::clone(&server);
+            std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                server.handle_connection(stream);
+            })
+        };
+        let body = r#"{"provider":"host-provider","model":"m"}"#;
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(
+            client,
+            "POST /sessions HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).unwrap();
+        worker.join().unwrap();
+        assert!(wire.starts_with("HTTP/1.1 503"), "{wire}");
+        assert!(
+            wire.contains("server authentication is not configured"),
+            "{wire}"
+        );
+    }
+
+    #[test]
+    fn host_provider_namespace_is_disjoint_from_configuration_edits() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
+        server.set_config(UserConfig::default_config(), None);
+        let provider: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
+        server
+            .set_host_provider("shared-host", "m", provider.clone())
+            .unwrap();
+        let profile = ProviderProfile::new(
+            "shared-host",
+            "Shared",
+            AdapterKind::Direct,
+            None,
+            CredentialRef::env_var("NXA_SERVER_HOST_COLLISION_ABSENT_B71D").unwrap(),
+            "m",
+        )
+        .unwrap();
+        {
+            let mut config = server.config.lock().unwrap();
+            let response = server.save_provider(&mut config, profile.clone(), None, false);
+            assert_eq!(response.status, 409);
+        }
+        let mut colliding = UserConfig::default_config();
+        colliding.add_provider(profile).unwrap();
+        server.set_config(colliding, None);
+        assert!(
+            server
+                .set_host_provider("shared-host", "m", provider)
+                .is_err()
+        );
+        let error = match server.select_provider("shared-host", Some("m")) {
+            Ok(_) => panic!("colliding configured provider must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.status(), 409);
+        assert_eq!(
+            error.message(),
+            "host provider id conflicts with configuration"
+        );
+        let error = server
+            .build_session(
+                SessionId::new("host-config-collision").unwrap(),
+                Some("shared-host"),
+                Some("m"),
+                None,
+                false,
+                false,
+                None,
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.status(), 409);
+        assert_eq!(
+            error.message(),
+            "host provider id conflicts with configuration"
+        );
     }
 
     #[test]
@@ -8773,6 +10134,91 @@ mod tests {
                 .recent()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn rebind_during_session_hook_refuses_publication_without_refunding_the_new_owner() {
+        use nxa_core::hooks::{HookOutcome, HookPoint, HookRegistration};
+        use nxa_extensions::control::Operation::SessionCreate;
+        let (mut server, _runtime) = server_with_gated_config();
+        let (control, token) = extension_test_control();
+        let installation = "a".repeat(64);
+        let lease = control
+            .lease_session(&token, &installation, SessionCreate, "same")
+            .unwrap();
+        let callback = {
+            let control = control.clone();
+            let token = token.clone();
+            let installation = installation.clone();
+            SessionHook {
+                registration: HookRegistration::with_default_timeout(
+                    "rebind",
+                    HookPoint::BeforeSessionCreate,
+                    true,
+                )
+                .unwrap(),
+                invoke: Arc::new(move |id| {
+                    control.release_session(&token, id.as_str());
+                    control
+                        .bind_session(&token, &installation, SessionCreate, id.as_str())
+                        .unwrap();
+                    Box::pin(async { Ok(HookOutcome::Continue) })
+                }),
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        server.set_session_lifecycle(Arc::new(SessionLifecycle::new(vec![callback], tx).unwrap()));
+        let error = server
+            .build_session(
+                SessionId::new("same").unwrap(),
+                None,
+                None,
+                None,
+                false,
+                false,
+                Some(extension::owner(lease)),
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.status(), 403);
+        assert!(server.session("same").is_none());
+        assert!(rx.try_recv().is_err());
+        assert!(
+            control
+                .authorize_session(&token, &installation, SessionCreate, "same")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn idle_reclamation_refunds_only_the_published_session_quota() {
+        use nxa_extensions::control::Operation::SessionCreate;
+        let (mut server, _runtime) = server_with_gated_config();
+        let (control, grant) = extension_test_control();
+        server.set_extension_control(control.clone());
+        let installation = "a".repeat(64);
+        let bind = |id| control.bind_session(&grant, &installation, SessionCreate, id);
+        let lease = control
+            .lease_session(&grant, &installation, SessionCreate, "idle")
+            .unwrap();
+        server
+            .build_session(
+                SessionId::new("idle").unwrap(),
+                None,
+                None,
+                None,
+                false,
+                false,
+                Some(extension::owner(lease)),
+                false,
+            )
+            .unwrap_or_else(|error| panic!("{}", error.message()));
+        assert!(bind("replacement").is_err());
+        server.cleanup_idle_sessions_at(
+            Instant::now() + Duration::from_secs(server.server_settings.session_idle_seconds + 1),
+        );
+        assert!(server.session("idle").is_none());
+        bind("replacement").unwrap();
     }
 
     #[test]
@@ -9807,51 +11253,20 @@ mod tests {
         );
     }
 
-    fn quick_chat_provider() -> u16 {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    match stream.read_exact(&mut byte) {
-                        Ok(()) => head.push(byte[0]),
-                        Err(_) => break,
-                    }
-                    if head.len() > 65_536 {
-                        break;
-                    }
-                }
-                let length: usize = String::from_utf8_lossy(&head)
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|value| value.trim().parse().ok())
-                    })
-                    .unwrap_or(0);
-                let mut body = vec![0u8; length.min(1_048_576)];
-                let _ = stream.read_exact(&mut body);
-                let payload = r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    payload.len(),
-                    payload
-                );
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        port
+    #[test]
+    fn revocation_during_admitted_dispatch_keeps_a_host_inspectable_record() {
+        check_submit_revocation(false);
     }
 
     #[test]
-    fn revocation_during_admitted_dispatch_keeps_a_host_inspectable_record() {
+    fn revocation_after_run_creation_withholds_success_but_retains_correlation() {
+        check_submit_revocation(true);
+    }
+
+    fn check_submit_revocation(run_created: bool) {
         let (control, token) = extension_test_control();
-        let mock_port = quick_chat_provider();
+        // Dropping the gate lets the provider respond immediately.
+        let (mock_port, _, _) = blocking_chat_provider();
         let (entered, entered_wait) = std::sync::mpsc::sync_channel(0);
         let (release, release_wait) = std::sync::mpsc::sync_channel(0);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -9894,13 +11309,19 @@ mod tests {
         server.set_auth_token(&"c".repeat(64)).expect("bearer");
         server.set_extension_control(Arc::clone(&control));
         let release_wait = Mutex::new(release_wait);
-        server.extension_before_dispatch = Some(Arc::new(move || {
+        let gate = Arc::new(move || {
             let _ = entered.send(());
-            let _ = release_wait
+            release_wait
                 .lock()
                 .expect("gate wait lockable")
-                .recv_timeout(Duration::from_secs(5));
-        }));
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release after revocation");
+        });
+        if run_created {
+            server.extension_before_submit_finish = Some(gate);
+        } else {
+            server.extension_before_dispatch = Some(gate);
+        }
         let server = Arc::new(server);
 
         let created = server.extension_route(
@@ -9965,15 +11386,306 @@ mod tests {
         )));
         release.send(()).unwrap();
         let response = dispatch.join().expect("dispatch thread");
-        assert_eq!(response.status, 201);
+        assert_eq!(response.status, 401);
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        assert!(body.get("run").is_none());
+        assert!(body.get("reply").is_none());
         let finished = control.inspect(&token).expect("finished host inspect");
+        assert_eq!(finished.accepted_runs, u32::from(run_created));
+        let receipt = control
+            .inspect_operation(
+                &nxa_extensions::control::OperationScope {
+                    principal: "planner".into(),
+                    installation: "a".repeat(64),
+                    generation: 1,
+                },
+                "submit-gate",
+            )
+            .expect("host retains the disposition after revocation");
+        assert_eq!(receipt.correlation.run.is_some(), run_created);
         assert!(finished.accepted_operations.contains(&(
             "submit-gate".to_owned(),
-            nxa_extensions::control::ReceiptInspection::Finished { status: 201 }
+            nxa_extensions::control::ReceiptInspection::Finished {
+                status: if run_created { 201 } else { 401 }
+            }
         )));
         drop(server);
         drop(runtime);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn blocking_chat_provider() -> (
+        u16,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (started, request_seen) = std::sync::mpsc::sync_channel(1);
+        let (release, release_wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read_exact(&mut byte) {
+                        Ok(()) => head.push(byte[0]),
+                        Err(_) => break,
+                    }
+                    if head.len() > 65_536 {
+                        break;
+                    }
+                }
+                let length: usize = String::from_utf8_lossy(&head)
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length.min(1_048_576)];
+                let _ = stream.read_exact(&mut body);
+                let _ = started.send(());
+                let _ = release_wait.recv_timeout(Duration::from_secs(10));
+                let payload = r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (port, request_seen, release)
+    }
+
+    #[test]
+    fn revocation_before_queue_or_steer_insertion_refuses_and_refunds() {
+        use nxa_extensions::control::{
+            ExtensionControl, GrantSpec, Operation, OperationScope, ReceiptInspection,
+        };
+
+        for mode in ["queue", "steer"] {
+            let (mock_port, provider_started, provider_release) = blocking_chat_provider();
+            let (gate_entered, gate_entered_wait) = std::sync::mpsc::sync_channel(0);
+            let (gate_release, gate_release_wait) = std::sync::mpsc::sync_channel(0);
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_time()
+                .build()
+                .unwrap();
+            let root = std::env::temp_dir().join(format!(
+                "nxa-extension-insertion-{mode}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let mut config = UserConfig::default_config();
+            config
+                .add_provider(
+                    ProviderProfile::new_with_protocol(
+                        "mock",
+                        "Mock",
+                        AdapterKind::Direct,
+                        nxa_config::ProtocolKind::ChatCompletions,
+                        Some(format!("http://127.0.0.1:{mock_port}/v1")),
+                        CredentialRef::env_var("HOME").expect("credential ref"),
+                        "mock-model",
+                    )
+                    .expect("provider"),
+                )
+                .expect("provider admits");
+            config
+                .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
+                .expect("model admits");
+            let control = Arc::new(ExtensionControl::new());
+            control.set_now(0).unwrap();
+            let token = control
+                .issue(GrantSpec {
+                    principal: "planner".into(),
+                    installation: "a".repeat(64),
+                    generation: 1,
+                    project: "default".into(),
+                    models: vec!["m".into()],
+                    operations: std::collections::BTreeSet::from([
+                        Operation::SessionCreate,
+                        Operation::RunSubmit,
+                        Operation::QueueAdd,
+                        Operation::RunSteer,
+                    ]),
+                    max_sessions: 1,
+                    max_runs: 2,
+                    expires_ms: 10_000,
+                })
+                .expect("grant issues");
+            let mut server = Server::scripted_for_tests(runtime.handle().clone());
+            server.set_config(config, None);
+            server
+                .set_tools_mode(ToolsMode::RealFiles { root: root.clone() })
+                .expect("tools");
+            server.set_auth_token(&"c".repeat(64)).expect("bearer");
+            server.set_extension_control(Arc::clone(&control));
+            let gate_release_wait = Mutex::new(gate_release_wait);
+            let gate = Arc::new(move || {
+                let _ = gate_entered.send(());
+                gate_release_wait
+                    .lock()
+                    .expect("gate wait lockable")
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("release after revocation");
+            });
+            server.extension_before_insert = Some(gate);
+            let server = Arc::new(server);
+
+            let created = server.extension_route(
+                &extension_test_request(
+                    "POST",
+                    "/extensions/v1/sessions",
+                    &token,
+                    Some("create-insertion"),
+                    r#"{"provider":"mock","model":"m"}"#,
+                ),
+                &control,
+            );
+            assert_eq!(created.status, 201);
+            let created: Value = serde_json::from_slice(&created.body).unwrap();
+            let session = created["session"].as_str().expect("session").to_owned();
+            let runs = format!("/extensions/v1/sessions/{session}/runs");
+            let seeded = server.extension_route(
+                &extension_test_request(
+                    "POST",
+                    &runs,
+                    &token,
+                    Some("seed-run"),
+                    r#"{"input":"seed"}"#,
+                ),
+                &control,
+            );
+            assert_eq!(seeded.status, 201);
+            let seeded: Value = serde_json::from_slice(&seeded.body).unwrap();
+            let seed_run = seeded["run"].as_str().expect("seed run").to_owned();
+            provider_started
+                .recv_timeout(Duration::from_secs(5))
+                .expect("seed provider reached");
+
+            let operation_id = format!("{mode}-before-insert");
+            let body = if mode == "queue" {
+                r#"{"input":"queued","delivery":"queue","submission_id":"queued-before-insert"}"#
+                    .to_owned()
+            } else {
+                format!(
+                    r#"{{"input":"steered","delivery":"steer","submission_id":"steer-before-insert","run":"{seed_run}"}}"#
+                )
+            };
+            let dispatch = {
+                let server = Arc::clone(&server);
+                let control = Arc::clone(&control);
+                let token = token.clone();
+                let runs = runs.clone();
+                let operation_id = operation_id.clone();
+                std::thread::spawn(move || {
+                    let request =
+                        extension_test_request("POST", &runs, &token, Some(&operation_id), &body);
+                    server.extension_route(&request, &control)
+                })
+            };
+            gate_entered_wait
+                .recv_timeout(Duration::from_secs(5))
+                .expect("gate reached before queue or steer insertion");
+            let admitted = control.inspect(&token).expect("host inspect");
+            assert_eq!(admitted.accepted_runs, if mode == "queue" { 2 } else { 1 });
+            assert_eq!(admitted.reserved_runs, 0);
+            let scope = OperationScope {
+                principal: "planner".into(),
+                installation: "a".repeat(64),
+                generation: 1,
+            };
+            assert_eq!(
+                control
+                    .inspect_operation(&scope, &operation_id)
+                    .unwrap()
+                    .state,
+                ReceiptInspection::Pending
+            );
+            assert!(control.revoke(&token));
+            gate_release.send(()).unwrap();
+            let response = dispatch.join().expect("dispatch thread");
+            assert_eq!(response.status, 401);
+            let body: Value = serde_json::from_slice(&response.body).unwrap();
+            assert!(body.get("run").is_none());
+            assert!(body.get("reply").is_none());
+            let finished = control.inspect(&token).expect("host inspect");
+            assert!(finished.revoked);
+            assert_eq!(
+                finished.accepted_runs, 1,
+                "revocation refusal leaves only the seed run charged"
+            );
+            assert_eq!(finished.reserved_runs, 0);
+            let receipt = control
+                .inspect_operation(&scope, &operation_id)
+                .expect("refusal receipt");
+            assert_eq!(receipt.state, ReceiptInspection::Finished { status: 401 });
+            assert_eq!(
+                receipt.correlation.session.as_deref(),
+                Some(session.as_str())
+            );
+            if mode == "queue" {
+                assert!(receipt.correlation.run.is_none());
+            } else {
+                assert_eq!(receipt.correlation.run.as_deref(), Some(seed_run.as_str()));
+            }
+            let entry = server.session(&session).expect("live session");
+            assert!(
+                entry
+                    .inbox
+                    .lock()
+                    .expect("inbox lockable")
+                    .waiting
+                    .is_empty()
+            );
+            assert_eq!(entry.extension_runs.lock().expect("runs lockable").len(), 1);
+            assert_eq!(
+                entry
+                    .last_run
+                    .lock()
+                    .expect("last run lockable")
+                    .as_ref()
+                    .map(RunId::as_str),
+                Some(seed_run.as_str())
+            );
+
+            provider_release.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !server.session_is_reclaimable(&entry) {
+                assert!(Instant::now() < deadline, "seed run did not settle");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(entry);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let watcher_exited = server
+                    .sessions
+                    .lock()
+                    .expect("sessions lockable")
+                    .get(&session)
+                    .is_some_and(|entry| Arc::strong_count(entry) == 1);
+                if watcher_exited {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "completion watcher did not exit");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(server);
+            drop(runtime);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -10002,6 +11714,7 @@ mod tests {
         let mock_port = listener.local_addr().unwrap().port();
         let hits = Arc::new(AtomicUsize::new(0));
         let captured_hits = Arc::clone(&hits);
+        let (received, request_seen) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut head = Vec::new();
@@ -10026,6 +11739,7 @@ mod tests {
                 let mut body = vec![0u8; length.min(1_048_576)];
                 let _ = stream.read_exact(&mut body);
                 captured_hits.fetch_add(1, Ordering::SeqCst);
+                let _ = received.send(());
                 let payload = r#"{"choices":[{"message":{"role":"assistant","content":"mock says hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":2}}"#;
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
@@ -10089,6 +11803,16 @@ mod tests {
             .expect("tools");
         server.set_auth_token(&"c".repeat(64)).expect("bearer");
         server.set_extension_control(Arc::clone(&control));
+        // Exercise storage failure after an external effect. Otherwise the
+        // degraded ledger can correctly refuse dispatch before the first call.
+        let request_seen = Mutex::new(request_seen);
+        server.extension_before_submit_finish = Some(Arc::new(move || {
+            request_seen
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .expect("provider received the request before ledger failure");
+        }));
         let server = Arc::new(server);
 
         let created = server.extension_route(
@@ -10159,10 +11883,6 @@ mod tests {
             installation: "a".repeat(64),
             generation: 1,
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let pending = control.inspect_operation(&scope, "submit-fail").unwrap();
         assert_eq!(

@@ -9,12 +9,17 @@ for nxa. Installation and activation are explicit.
   recipes, policy checks and packaging for the trusted Container companion. The
   Rust implementation lives in [`nxa-container`](../crates/nxa-container).
   Release builds still include the integrated backend; the companion is opt-in.
+- [`reference-host/`](reference-host/README.md) — independent standard-library
+  reference peer and deterministic fixtures for Task 26J's dedicated runtime
+  profile. It is a test host, not the Task 27 production host.
 - [`apps/goal/`](apps/goal/README.md) — reference Goal host and policy,
   deterministic evidence/verifier helpers, pinned local distribution and Node
   tests. This is the reference application for
   [design 17](../docs/design/17-extensibility.md).
 - [`protocol/`](protocol/) — language-neutral closed protocol contract:
   `v1.schema.json` (revision 1) and conformance/wire fixtures.
+  The separate [peer v2 candidate](../docs/contracts/08-peer-negotiation.md)
+  has an experimental Unix transport check; SDKs continue to use v1.
 - [`sdk/typescript/`](sdk/typescript/README.md) — TypeScript SDK for private
   stdio child sessions and browser-compatible scoped HTTP/SSE.
 - [`sdk/python/`](sdk/python/README.md) — dependency-free Python SDK for private

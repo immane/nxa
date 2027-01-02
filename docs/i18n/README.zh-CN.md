@@ -23,13 +23,13 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="标有 1.44 MB 的 nxa 软盘" width="216" /><br />
   <strong>一张软盘就能装下的编码智能体。</strong><br />
-  一份 1.39 MiB 的 Mac 磁盘映像。五种运行方式。<br />
+  一份 1.38 MiB 的 Mac 磁盘映像。五种运行方式。<br />
   <sub>应用 · Web · 服务器 · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="许可证：MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="阶段：Beta" /></a>
+  <a href="../tasks/26-final-core-boundary-and-freeze.md"><img src="https://img.shields.io/badge/Stage-0.7.0--beta.0-orange.svg" alt="阶段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -41,7 +41,9 @@
 
 让 nxa 追踪缺陷、解释代码库，或做出修改并运行检查。在终端中，按 **Tab** 可在 **Plan** 和 **Build** 之间切换。在 Web 客户端中，选择 **Read only** 即可在不编辑文件或执行命令的情况下进行调查。同一个 Rust 运行时同时驱动这两种界面和桌面应用。
 
-**[v0.6.0-beta 已发布](https://github.com/immane/nxa/releases/tag/v0.6.0-beta)**：在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复发现的问题。从 v0.5.4-beta.1 升级时，现有配置、已保存的会话和插件授权都会保留。
+**[v0.6.1-beta 是最新已发布的版本](https://github.com/immane/nxa/releases/tag/v0.6.1-beta)**。**0.7.0-beta.0** 系列是 Task 26 当前的 Beta/预发行版本：它引入了冻结的核心与扩展边界、三种本地权限模式（Strict、Development 以及由操作员选择的 Unrestricted），以及 0.7 Beta 软件包矩阵；目前不计划发布稳定版 `0.7.0`。在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复失败。从 v0.6.0-beta 升级时，现有配置、已保存的 revision-6 会话和插件授权都会保留。
+
+> **Windows Beta：** 原生 Windows x64 目前仍是受限 Beta：TUI 和 Headless 会话只能读取和列出文件；桌面/Windows Beta Server 增加了有界搜索、新建文件以及固定形态的 MXC PowerShell；尚不支持 `host_patch`、覆盖写、Skills、Helpers、插件、后台任务、container、peer runtime 或 Development/Unrestricted 模式。桌面启动器还依赖 WebView2 和单独分发的固定版本 MXC 组件。原生 Windows 与 macOS/Linux 的功能对等属于冻结后的平台工作，也是原地处理 NTFS checkout 时获得完整功能的路径。Windows Beta 可在 NTFS 上原地使用上述受限工具集。当前如需完整功能，请使用 macOS/Linux 包；WSL2 可以对存放在 WSL ext4 文件系统的仓库运行 Linux x86_64 包，但 `/mnt/c` 上的 NTFS checkout 并不是经过验证的完整功能路径。详见 [Windows 包说明](../../packaging/windows/README.md)。
 
 ## 实际效果
 
@@ -113,7 +115,7 @@ flowchart TB
 
 | 测量项目 | 结果 |
 | --- | --- |
-| [Apple Silicon DMG，已发布的 v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里。 |
+| [Task 26 Full DMG Beta 验证](../tasks/evidence/26m-prerequisites.md) | **1,443,238 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里，比严格门槛低 31,322 字节。只有 Full DMG 受大小限制。 |
 | [本地服务器，0.6.0-beta 候选版本测量](../measurements.md#task-25-combined-macos-builds) | 未配置模型提供商时，七次启动到首次通过健康检查的耗时中位数为 **18.5 ms**，空闲时的 RSS 中位数为 **7.53 MiB**。 |
 | [终端热启动，M0 参考构建](../tasks/04-m0-gates.md) | Linux x86_64 上 **12.4 ms** · macOS arm64 上 **32.3 ms**。每个主机 30 次启动中首次输入响应的中位数时间，不包含模型延迟。 |
 | 本地 Playground 虚拟机中 10 轮后的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 合计常驻集大小（RSS）。 |
@@ -154,16 +156,17 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 你可以做什么
 
-- **审查变更。** 搜索项目，跨文件追踪调用，并用沙箱化命令运行检查。在编辑前让 nxa 解释差异。
+- **审查变更。** 搜索项目，跨文件追踪调用，并通过所选权限模式运行检查：沙箱化的 Development（默认）、Strict，或在由外部虚拟机提供隔离的环境中由操作员选择的 Unrestricted。在编辑前让 nxa 解释差异。
 - **选择你的模型。** 使用 Free，连接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等提供商，或在本地运行 [Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
 - **在运行期间继续工作。** 在 Web 和桌面端，可以排队后续消息、引导下一轮，或提出独立的 `/btw` 问题。在受支持的本地项目中，Helpers 可以并行探索或编辑不同的文件。
-- **检查后台命令。** 在 macOS 或 Linux 上新建的本地开发会话中，可在 Web 或打包的 TUI 中使用 `/tasks` 查看最近的输出或停止命令。本版本修复了一个在多个命令同时产生输出时可能丢失字节的缺陷。
-- **从上次中断处继续。** 在 macOS 上，可以在 App 中关闭对话，再到 TUI 中继续。恢复会话绝不会重放工具调用。
+- **检查后台命令。** 在 macOS 或 Linux 上新建的本地开发会话中，可在 Web 或打包的 TUI 中使用 `/tasks` 查看最近的输出或停止命令。v0.6.1-beta 系列修复了一个在多个命令同时产生输出时可能丢失字节的缺陷。
+- **从上次中断处继续。** 在 macOS 上，可以在 App 中关闭对话，再到 TUI 中继续。在 Windows 上，桌面端、TUI、Headless 和 CLI 会话共享一个私有的 revision-6 检出存储。恢复会话绝不会重放工具调用。
+- **连接应用程序或独立客户端。** [Python、Rust 和 TypeScript SDK](../../extensions/README.md)使用限定范围的授权、观察与回执，但不会获得操作员 Bearer 令牌或审批通道；Task 26 的 peer-v2 契约与参考宿主仍属实验性，直到 Task 27 的生产宿主完成。参见[扩展](#扩展)。
 - **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/sdk/python/README.md)、[Rust](../../extensions/sdk/rust/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驱动 Headless 会话。
 
 ## 开始使用
 
-**在 macOS 或 Linux 上升级？**请先阅读[发布说明](../releases/v0.6.0-beta.md)。下方的安装程序会获取 `v0.6.0-beta`，并保留你在 v0.5.4-beta.1 中的配置、已保存的 v6 会话和插件授权。如果你从 v0.5.2-beta.4 或更早版本升级，请先阅读[升级指南](../releases/v0.5.2-beta.1.md)。独立的迁移脚本仅适用于 macOS，现已移除。如果会话存储格式为 v5 或更早版本，请[备份旧存储后重新开始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。当前存储不导入或转换旧快照。
+**升级？** 请阅读 [v0.6.1-beta 发布说明](../releases/v0.6.1-beta.md)（最新已发布的版本）。来自 v0.6.0-beta 的现有 revision-6 会话、配置和插件授权仍然兼容；旧的、混合的或带有 `.migration.json` 标记的会话存储会被拒绝且不作修改：[备份旧存储并重新开始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。当前存储不会导入或转换旧快照，拒绝时旧文件保持不变。0.7 Beta 系列仍为预发行版本；其 Task 26 提取与迁移记录正在为 Beta 发布做最后定稿。
 
 **终端 · macOS Apple Silicon / Linux x86_64**
 
@@ -177,39 +180,44 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-在 macOS 和 Linux 上，安装程序会将 `nxa` 放入 `~/.local/bin`。启动 TUI 前，请先在服务器的项目目录中注册你的项目文件夹，或[在 `tui.json` 中映射默认工作区](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要此映射才能打开共享历史记录。
+安装程序会获取最新已发布的终端资源（当前为 `v0.6.1-beta`）并验证其 SHA-256 校验和。在 macOS 和 Linux 上，安装程序会将 `nxa` 放入 `~/.local/bin`。启动 TUI 前，请先在服务器的项目目录中注册你的项目文件夹，或[在 `tui.json` 中映射默认工作区](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要此映射才能打开共享历史记录。
 
-在项目中运行 `nxa`，选择 **Free (Auto)** 或连接提供商，然后试试：*“追踪这个项目的启动流程，并告诉我应该在哪里添加测试。”* 使用 `:connect` 或 `/connect` 添加提供商，使用 `:model` 切换模型。在 macOS 和 Linux 上，`nxa sessions list` 会显示已保存的会话。
+在项目中运行 `nxa`，选择 **Free (Auto)** 或连接提供商，然后试试：*“追踪这个项目的启动流程，并告诉我应该在哪里添加测试。”* 使用 `:connect` 或 `/connect` 添加提供商，使用 `:model` 切换模型。`nxa sessions list` 会显示已保存的会话（在 Windows 上使用 `.\nxa-cli.exe sessions list --project <checkout> --json`）。在 Windows 上，TUI 和桌面端使用私有的 revision-6 检出存储；旧的、混合的或不受支持的快照布局会被拒绝且不作修改，可以备份后重置。
 
 [安装程序详情与 Beta 回退方案](../../QUICKSTART.md#install-the-terminal) ·
 [从源码构建](../../QUICKSTART.md#start-from-source)
 
-### 桌面端与手动下载
+### 软件包与手动下载
 
-从 [GitHub Releases](https://github.com/immane/nxa/releases) 选择下方对应的软件包。每个软件包都包含终端、带有内嵌 Web 客户端的服务器，以及 Headless。
+`0.7` Beta 软件包矩阵将完整的桌面 App、server+web+tui 终端/浏览器包以及最小化的 CLI/headless/Server API 包区分开来。只有 macOS Full DMG 受严格的 `< 1,474,560` 字节软盘门槛限制；minimal 和 server+web+tui 则在不套用该门槛的情况下计量。`0.7.0-beta.0` 产物与 Homebrew 公式正在 Task 26M 中进行最后定稿；最新已发布的版本仍为 `v0.6.1-beta`。
 
-| 平台 | 下载 | 启动 |
-| --- | --- | --- |
-| macOS，Apple Silicon | `.dmg` | 将 `nxa.app` 拖到“应用程序”文件夹。要使用终端，请运行 `/Applications/nxa.app/Contents/Resources/nxa tui`。 |
-| Linux，x86_64 | `.tar.gz` | 在解压后的 `nxa-…` 目录中运行 `python3 install.py "$HOME/.local/bin"`。从已映射的项目文件夹中启动 `nxa tui`。 |
-| Windows 11，x64 | `.zip` | 解压整个 ZIP。在 PowerShell 中运行 `.\nxa-cli.exe tui`，或打开 `nxa.exe` 以使用桌面 Beta 版（需搭配 [WebView2 和 MXC](../../packaging/windows/README.md)）。 |
+| 平台 | 软件包 | 内容 | 启动 |
+| --- | --- | --- | --- |
+| macOS，Apple Silicon | **Full** `.dmg` | App、内嵌 Web、Server、TUI、CLI 和 Headless | 将 `nxa.app` 拖到“应用程序”文件夹。要使用终端，请运行 `/Applications/nxa.app/Contents/Resources/nxa tui`。 |
+| macOS，Apple Silicon | **server+web+tui** `.tar.gz` / Homebrew `nxa` | CLI、Headless、Server、内嵌 Web 和 TUI；不含桌面 App | 解压并运行 `python3 install.py "$HOME/.local/bin"`。从 [tap](https://github.com/immane/homebrew-tap)：`brew install immane/tap/nxa`。 |
+| macOS，Apple Silicon | **minimal** `.tar.gz` / Homebrew `nxa-runtime` | CLI、`headless --stdio` 和 Server API；TUI/Web/App 已禁用 | 解压并运行 `python3 install.py "$HOME/.local/bin"`。从 [tap](https://github.com/immane/homebrew-tap)：`brew install immane/tap/nxa-runtime`。 |
+| Linux，x86_64 | **minimal** / **server+web+tui** `.tar.gz` | 相同的 minimal 与 server+web+tui 拆分，但不含桌面 App | 解压并运行 `python3 install.py "$HOME/.local/bin"`；运行 `nxa` 以启动终端或 Server。 |
+| Windows 11，x64 | **minimal** `.tar.gz` | CLI、Headless 和 Server API（`nxa-cli.exe`） | 解压并运行 `.\nxa-cli.exe` 以使用 CLI/Headless/Server；TUI/Web/App 已禁用。 |
+| Windows 11，x64 | **Full** `.zip` | 桌面 App（`nxa.exe`）和带 WebView2/MXC 的控制台/后端（`nxa-cli.exe`） | 解压 ZIP 并运行 `.\nxa-cli.exe tui`，或打开 `nxa.exe` 以使用桌面 Beta 版。 |
+| i686 WebVM | `nxa-i686-linux-musl` | 浏览器客户机二进制文件；Task 26 未作更改 | 供 [Playground](#体验-playground) 使用；无原生安装。 |
 
-**Windows Beta 版：** 全新安装后请使用终端。桌面启动器需要 WebView2 和经过验证的 MXC 组件。固定版本的 MXC 下载尚未发布。终端无需 MXC 即可运行。
+Homebrew 公式 `nxa` 和 `nxa-runtime` 都会安装可执行文件 `nxa` 并声明冲突，因此只能安装其中一个。Windows Beta 桌面启动器需要 WebView2 以及单独发布的固定版本 [MXC 组件](../../packaging/windows/README.md)（`mxc-component-v1.1.0`）；终端无需 MXC 即可运行。
 
 ### 在本地运行 Web 客户端
 
-运行 `nxa server`（在 Windows ZIP 中为 `.\nxa-cli.exe server`），然后打开 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) 浏览界面。服务器已包含 Web 客户端。默认情况下，工作区工具处于关闭状态。
+运行 `nxa server`（在 Windows ZIP 中为 `.\nxa-cli.exe server`），然后打开 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) 浏览界面。服务器已包含 Web 客户端。默认情况下，工作区工具和项目目录处于关闭状态（`--tools none`）；已移除的 `--tools fake` 会被拒绝，并提示改用 `--tools none`。在 macOS 和 Linux 上，使用 `--tools real` 时，本地工具默认采用 Development，并接受 `--permission-mode strict|development|unrestricted`；只有操作员可以选择 Unrestricted，而且缺少沙箱时绝不会从 Strict 或 Development 回退到原生执行。在 Linux 和 macOS 上，单独启动的 `nxa server` 若使用 `--tools real` 及其所需的身份验证令牌，在未选择工具根目录时会将 `~/nxa-workspace` 创建或复用为默认工作区，而不是使用当前目录。显式 `--tools-root` 会覆盖 `defaults.launch.tools_root`，而不可用的显式根目录会使启动失败且不会回退；需要当前目录的调用方必须传入 `--tools-root "$PWD"`。TUI/Headless、WebVM、容器显式授权以及独立的 Windows Beta 保持其现有约束；桌面应用会复用其选定的启动目录。此默认工作区行为属于 0.7 Beta 系列，尚未包含在任何已发布版本中。
 
-若要聊天（包括使用 **Free (Auto)**），请将 `NXA_SERVER_TOKEN` 设置为一个随机的 64 字符十六进制令牌。启动 `nxa server --auth-token-env NXA_SERVER_TOKEN`，并在**设置**中输入相同的令牌。这只会验证你的浏览器与本地服务器之间的身份，而不会验证模型提供商。有关项目工具和权限，请参阅 [Web 设置](../design/14-web-client.md)。
+若要聊天，包括使用 **Free (Auto)**，请将 `NXA_SERVER_TOKEN` 设置为一个随机的 64 字符十六进制令牌。启动 `nxa server --auth-token-env NXA_SERVER_TOKEN`，并在**设置**中输入相同的令牌。这只会验证你的浏览器与本地服务器之间的身份，而不会验证模型提供商。配置模型后，客户端会直接打开真实工作区；未配置模型时，它会打开提供商设置，同时仍可使用受同意确认约束的 Free (Auto)，并且绝不会启动模拟对话。有关项目工具和权限，请参阅 [Web 设置](../design/14-web-client.md)。
 
 ## 架构
 
-打包的终端通过 stdio 与私有的 Headless 子进程通信。浏览器和桌面应用使用回环 HTTP/SSE 服务器。两条路径都通过 `nxa-bootstrap` 组装同一个运行时，由该运行时负责执行、策略和取消。[传输如何共享同一个引擎](../tasks/17-shared-engine-bootstrap.md)
+打包的终端通过 stdio 与私有的 Headless 子进程通信。浏览器和桌面应用使用回环 HTTP/SSE 服务器。两条路径都通过 `nxa-bootstrap` 组装同一个运行时，由该运行时负责执行、准入、权限、人工审批、凭据、工作区隔离、预算、取消以及持久一致性。它看到的是经过身份验证的对等端和限定范围的请求，而不是扩展注册表；外部对等端绝不会获得操作员 Bearer 令牌、人工审批通道或无限制的私有管道。[传输如何共享同一个引擎](../tasks/17-shared-engine-bootstrap.md) · [Task 26 扩展边界](../tasks/26-final-core-boundary-and-freeze.md)
 
 ```mermaid
 flowchart TB
     TUI["TUI<br/>终端呈现"]
     Web["Web / 桌面应用<br/>浏览器或系统 webview"]
+    CLI["CLI / 一次性执行"]
 
     subgraph Transports["传输适配器"]
         Headless["Headless stdio 适配器<br/>私有管道 + nxa-wire 帧"]
@@ -218,46 +226,51 @@ flowchart TB
 
     Bootstrap["nxa-bootstrap<br/>配置、凭据、工具、策略、存储"]
     Core["领域核心<br/>类型、转换、契约"]
-    Runtime["智能体运行时<br/>策略、生命周期、取消"]
+    Runtime["智能体运行时<br/>准入、运行、预算、取消"]
+    Modes["执行策略<br/>Development 沙箱 · Strict 审批<br/>仅操作员可选的 Unrestricted（外部虚拟机）"]
     Context["上下文引擎：nxa-context<br/>估算、安全缩减、记忆投影"]
     Provider["提供商适配器<br/>协议与直接/中继路由"]
     Tools["工具执行适配器"]
-    Container["容器环境 crate<br/>网关、工作进程、分配、生命周期"]
+    Container["容器环境 crate<br/>显式特性构建<br/>0.7 Beta 默认软件包中省略"]
     Store["nxa-session<br/>TUI 默认；服务器需显式启用"]
     Builtin["内置 Rust 编码工具"]
     Bridge["命令插件适配器<br/>清单 + 沙箱化运行时"]
     Plugins["用户安装的本地命令<br/>检查、LSP、MCP 桥接"]
-    App["可选应用宿主 / SDK<br/>Python · Rust · TypeScript"]
-    Extension["nxa-extensions<br/>限定范围授权、回执、观察、协议"]
+    Client["SDK / 独立客户端 / 参考对等端<br/>Python · Rust · TypeScript · 测试宿主"]
+    Boundary["nxa-extensions 边界<br/>限定范围授权、观察、回调、回执<br/>无 Bearer 令牌、审批通道或无限制管道"]
 
     TUI <-->|命令 / 事件| Headless
+    CLI -->|一次性| Bootstrap
     TUI -. "进程内开发后端" .-> Bootstrap
     Web <-->|HTTP + SSE| Server
     Headless --> Bootstrap
     Server --> Bootstrap
     Bootstrap -->|会话组装| Runtime
-    Bootstrap -. "需显式启用的容器组合" .-> Container
+    Bootstrap -. "显式容器组合" .-> Container
     Bootstrap -->|"打开选定的存储"| Store
     Core --- Runtime
     Runtime --> Context
     Context --> Core
+    Runtime --> Modes
+    Modes --> Tools
     Runtime <-->|提供商端口| Provider
-    Runtime <-->|工具端口| Tools
+    Runtime <-->|"工具端口 + 分派/交付检查"| Tools
     Container -. "文件与命令执行器" .-> Tools
     Runtime <-->|存储端口| Store
     Tools -->|直接调用| Builtin
     Tools --> Bridge
     Bridge -->|"有界 argv 或 stdin"| Plugins
-    App -. "私有 stdio 子进程 + SDK" .-> Headless
-    App -. "限定范围的 HTTP/SSE" .-> Server
-    Server -. "宿主安装的适配器<br/>默认禁用" .-> Extension
-    Extension -.-> Core
+    Client -. "私有 stdio 子进程 + SDK" .-> Headless
+    Client -. "限定范围的 HTTP/SSE（需显式启用）" .-> Server
+    Client -. "peer-v2 Unix 传输检查" .-> Boundary
+    Server -. "宿主安装的适配器<br/>默认禁用" .-> Boundary
+    Boundary -. "限定范围的宿主操作<br/>在分派/交付时重新检查" .-> Runtime
 ```
 
 <details>
 <summary>容器拓扑</summary>
 
-命令默认在本地执行。macOS 和 Linux 发行包内置了容器后端，只有为项目选择 Docker 后才会启用，如下图所示。若要试用[实验性独立后端](../../extensions/apps/container/README.md#local-container-backend-companion)，需要配套的宿主程序，并手动指定后端路径。后端不可用时，nxa 会停止执行，不会改在本地运行命令。
+本地执行是默认方式。默认 `0.7` Beta 软件包省略 Container 特性；显式源码构建仍可启用 `container`，其受支持的发行版本计划在 Task 29 下恢复。下图展示了这条集成的显式构建路径。[实验性配套程序](../../extensions/apps/container/README.md#local-container-backend-companion)需要匹配的宿主构建和显式后端路径。如果该后端不可用，nxa 会停止执行，而不是在本地运行命令。
 
 ```mermaid
 flowchart LR
@@ -296,9 +309,11 @@ sequenceDiagram
     participant Runtime
     participant Provider
     participant Tool
+    participant Peer as 可选对等端 / 扩展
     participant Store as 会话存储
 
     UI->>Runtime: 提交任务
+    Runtime->>Runtime: 解析生效的权限模式与配置档案
     Runtime-->>UI: RunStarted
 
     loop 限制范围内的模型/工具循环
@@ -311,7 +326,11 @@ sequenceDiagram
 
         opt 完整轮次请求工具
             loop 按声明顺序的每次调用
-                Runtime->>Runtime: 校验并授权
+                Runtime->>Runtime: 校验模式、范围、权限并分派
+                opt 已配置外部决策提供商
+                    Runtime-->>Peer: 限定范围的请求或观察
+                    Peer-->>Runtime: 类型化回复、拒绝或回绝
+                end
                 opt 需要审批
                     Runtime-->>UI: ApprovalRequired
                     UI->>Runtime: 批准此次确切调用
@@ -320,6 +339,7 @@ sequenceDiagram
                     Runtime->>Store: 记录操作意图
                     Store-->>Runtime: 持久性已确认
                 end
+                Runtime->>Runtime: 在交付时重新检查权限
                 Runtime->>Tool: 执行限定范围的调用
                 Tool-->>Runtime: 结果与效果状态
                 Runtime->>Store: 记录轮次与结果
@@ -337,18 +357,19 @@ sequenceDiagram
 
 ### 扩展
 
-- **为 nxa 添加工具。** 在 Web 或桌面端的**设置 → 插件**中导入本地命令清单。[可选插件](../../plugins/README.md)添加 Git 审查、项目检查、文档获取、LSP 导航，以及针对选定 stdio MCP 工具的桥接。[插件指南](../design/04-tool-plugins.md)
-- **围绕 nxa 构建应用程序。** [Python、Rust 和 TypeScript SDK](../../extensions/README.md)使用相同的[协议](../../extensions/protocol/)。可以启动私有的 Headless 子进程，或连接到显式启用[限定范围的 HTTP/SSE 控制](../contracts/07-extension-control.md)的受信任宿主。宿主保留对凭据、权限和审批的控制权。
+- **为 nxa 添加工具。** 在 Web 或桌面端的**设置 → 插件**中导入本地命令清单。[可选插件](../../plugins/README.md)添加 Git 审查、项目检查、文档获取、LSP 导航，以及针对选定 stdio MCP 工具的桥接。每次调用都受生效权限模式与精确到单次调用的审批策略约束。[插件指南](../design/04-tool-plugins.md)
+- **围绕 nxa 构建应用程序。** [Python、Rust 和 TypeScript SDK](../../extensions/README.md)使用共享的[协议](../../extensions/protocol/)，用于私有 Headless 子进程会话和需显式启用的[限定范围 HTTP/SSE 控制](../contracts/07-extension-control.md)。受信任宿主会应用限定范围的授权、观察、回调和回执；它保留操作员 Bearer 令牌、凭据、权限和人工审批通道。Task 26 新增了 peer-v2 协商契约（[契约](../contracts/08-peer-negotiation.md)、[结构定义](../../extensions/protocol/peer-v2.schema.json)）以及一个实验性的 Unix 传输检查（`nxa headless --peer-stdio` / `nxa server --peer-runtime`），由最小化的进程外[参考宿主](../../extensions/reference-host/README.md)进行验证。它是一个测试宿主，而不是 Task 27 的生产宿主。核心看到的是经过身份验证的限定范围对等端，而不是扩展注册表，并且绝不会暴露无限制的私有管道。
 - **试用独立应用。** [Goal](../../extensions/apps/goal/README.md)会要求模型选择测试，并验证所选测试覆盖你的标签。它不会运行测试。可以独立于 nxa 安装或回滚实验性的 [Goal 1.0.0 包](../../extensions/apps/goal/README.md#independent-local-distribution-experimental)。在 macOS 或 Linux 上需要 Node.js 22.18.0 或更高版本。
+
+应用级扩展控制仍属实验性且需显式启用。默认 `0.7` Beta 软件包省略 Container，且不附带生产扩展宿主；[Task 27](../tasks/27-external-extension-host-and-ecosystem.md) 提供生产宿主和软件包，[Task 29](../tasks/29-external-feature-parity.md) 恢复外部化的第一方功能。
 
 ## 安全与信任
 
-服务器绑定到回环地址。已配置的提供商和真实工具需要身份验证。本地命令需要操作系统沙箱。使用 `--strict-tools` 确认变更和命令。工具网络访问默认开启，并可独立于提供商访问而禁用。取消不会撤销更改。容器执行属于实验性功能。[安全](../../SECURITY.md) ·
-[安全设计](../design/06-security.md)
+服务器绑定到回环地址。已配置的提供商和真实工具需要身份验证。本地命令遵循所选权限模式：Development 使用强制性的操作系统沙箱（macOS 上为 `sandbox-exec`，Linux 上为 `bwrap`），并在访问范围外的文件前询问；Strict 额外为变更和命令增加逐次确认；Unrestricted 是仅限操作员的原生执行，适用于由外部虚拟机提供隔离的环境。缺少沙箱支持或模式不可用时会故障关闭，且绝不会把受限模式降级为 Unrestricted。工具网络访问默认开启，并可独立于提供商访问而禁用。取消不会撤销更改。外部对等端和扩展经过身份验证、限定范围并需显式启用；它们绝不会获得操作员 Bearer 令牌、审批通道或无限制的私有管道。默认 `0.7` Beta 软件包省略 Container；显式 Container 构建仍属实验性。[安全](../../SECURITY.md) · [安全设计](../design/06-security.md)
 
 ## 项目状态
 
-**v0.6.1-beta.** `0.6.x` 系列专注于修复和兼容性。应用级扩展控制仍属实验性功能，需显式启用。请参阅[发布说明](../releases/v0.6.0-beta.md)、[平台检查和发布记录](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)以及[参与贡献指南](../../CONTRIBUTING.md)。
+**0.7.0-beta.0.** `0.7` 系列仍为 Beta/预发行版本；Task 26 不计划发布稳定版 `0.7.0`。Task 26 已完成 26A–26L；26M 冻结、最终打包和 Beta 发布仍在进行中。该系列冻结了本地权限模型（Strict、Development 和由操作员选择的 Unrestricted）、核心/扩展边界及带参考宿主的 peer-v2 契约，以及 0.7 Beta 软件包矩阵（macOS Full DMG，加上 minimal/server+web+tui 软件包以及 `immane/tap` 的 Homebrew 公式，Linux minimal/server+web+tui `.tar.gz`，Windows minimal `.tar.gz` 加上 Full 便携 ZIP，以及保持不变的 i686 WebVM；Container 在 Task 29 之前从默认软件包中省略）。应用级扩展控制仍属实验性且需显式启用；生产宿主和第一方软件包属于 Task 27 及后续任务。参见 [Task 26 状态](../tasks/26-final-core-boundary-and-freeze.md)、[前置条件与本地验证](../tasks/evidence/26m-prerequisites.md)、[最新已发布版本的发布说明](../releases/v0.6.1-beta.md)以及[参与贡献指南](../../CONTRIBUTING.md)。
 
 ### 测试与证据
 

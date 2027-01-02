@@ -897,7 +897,9 @@ and platform-specific gaps. Check off only demonstrated outcomes.
       artifacts and checksums, and confirm the `0.6.x` repair-only rule.
       Experimental boundaries remain explicitly labeled, not stable APIs.
 - [ ] Before `0.7`, finish the `0.6.x` repairs and record the frozen core
-      responsibilities, boundary and stable baseline.
+      responsibilities, boundary and stable baseline. [26A](evidence/26a-consumers.md#1-baseline-and-task-25-disposition)
+      pins the repair reference and assigns release follow-ups to 26L.
+      Final sign-off remains with 26M.
 
 After `0.6.0-beta`, first consider instructions, data, existing tools and
 external workflows before touching the core. During the `0.6.x` maintenance

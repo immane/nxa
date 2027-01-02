@@ -1,11 +1,55 @@
 # Task 29: Restore externalized features
 
-**Status: Planned. First priority after [Tasks 27–28](27-external-extension-host-and-ecosystem.md).**
+**Status: Planned after [Tasks 27–28](27-external-extension-host-and-ecosystem.md)
+and [26WD](26w-windows-platform-parity.md#26wd--production-host-integration).**
 Restore all functionality moved out of the integrated package during
 [Task 26](26-final-core-boundary-and-freeze.md). Finish this work before
 starting Task 30 or any later feature. Ship optional first-party packages
-against the unchanged `0.7.0` binary, using the production host and the
+against unchanged published binaries for each target, using the production host and the
 [Rust SDK](../../extensions/sdk/rust/README.md) by default.
+
+## macOS distribution
+
+Offer two DMGs. Build the core once per version and architecture. Package
+selection changes what ships alongside it, never its compiled features.
+Use the shared [distribution profiles](27-external-extension-host-and-ecosystem.md#distribution-profiles)
+for Core and Standard. Publish both resolved manifests with the release so
+the bundled package selection can be audited independently of the core.
+
+| Edition | First release | Contents | Size gate |
+| --- | --- | --- | --- |
+| NXA Core | Task 26 (`0.7` beta) | Standalone CLI, TUI, Web, desktop, Server and Headless; no required Extension Host | Signed macOS arm64 DMG below 1,474,560 bytes |
+| NXA Standard | Task 29, recommended for users who want the restored workflows | Same signed core executable plus the production host and all applicable first-party packages from 29B | Measure and publish separately; no floppy limit |
+
+Standard users drag the app to Applications and launch it. No separate host
+setup, package installation or first-run download is required for the bundled
+components. Check external prerequisites such as Docker and request authority
+when the user selects a feature. Bundling never grants execution privileges.
+
+Proposed layout inside the Standard app, extending the
+[current macOS packager](../../scripts/package-macos-dmg.sh):
+
+```text
+Contents/
+  MacOS/nxa                   desktop launcher
+  Resources/nxa               unchanged signed Core executable
+  Resources/extensions/       versioned package manifest and read-only data
+  Helpers/                    Extension Host, extension executables and backends
+```
+
+- Pin package identities, versions, compatible protocol revisions, entry
+  points and digests in the signed distribution. Sign nested code before
+  sealing the outer app. Verify the core digest again after packaging.
+- Treat bundled packages as a read-only baseline. Prefer a user-installed
+  update only after checking publisher, identity, signature, compatibility
+  and grants. Keep settings and state in user storage. Removing an update
+  restores the compatible bundled version; disabling or revoking a package
+  must not reactivate it through fallback. Never silently replace a trusted
+  backend or switch execution to a less isolated environment.
+- Measure separate Rust helpers against a shared multicall executable for
+  ordinary first-party extensions. Share code only if it saves space while
+  preserving per-extension process isolation and grants. Package trusted
+  backends separately.
 
 ## Rust-first migration
 
@@ -28,10 +72,14 @@ the source and protocol requirements; Task 28 supplies the public SDK surface.
 
 ## 29B — Restore the first-party packages
 
-Replay the [29A baseline captured between 26A and 26B](26-final-core-boundary-and-freeze.md#29a--establish-the-baseline-before-extraction).
+Replay the [29A baseline](evidence/29a-baseline.md) captured for
+[Task 26](26-final-core-boundary-and-freeze.md#29a--establish-the-baseline-before-extraction).
 A retained feature needs a regression check,
 not a second implementation. Restore existing behavior first; new capabilities
 such as agent teams, a marketplace and additional backends have later owners.
+Container is omitted from default `0.7` beta packages as recorded in Task 26;
+restore its supported first-party delivery here while retaining the explicit
+core feature and tests.
 
 | Package or feature | External delivery | Standalone or trusted responsibility |
 | --- | --- | --- |
@@ -53,6 +101,23 @@ replacement command or client surface now rather than waiting for Task 36.
 
 ## 29C — Compatibility and completion gate
 
+- [ ] Build and test Core and Standard packages on native Linux and Windows.
+  Pin the same core digest within each target's pair. Use the compatible
+  Windows build verified in 26WD, not the restricted Task 26 Beta. Verify
+  clean installation, activation, rollback and standalone recovery. Hand
+  manifests, prerequisites and size reports to Task 36 for public distribution.
+- [ ] Compare macOS, Linux and Windows by workflow, frontend and permission
+  mode. Use 29A for behavior and 26W for newly supported Windows surfaces.
+  Verify applicable first-party workflows and explicit denials. Test Container
+  separately on validated configurations. Windows stable promotion is independent.
+
+- [ ] Mount both DMGs and verify signatures and matching signed core digests
+  against the Task 26 release. Report each image's download and installed
+  sizes, startup and memory separately. Confirm the Core limit independently.
+- [ ] On a clean Mac, install Standard from the DMG and exercise bundled
+  features without a registry or checkout. Verify on-demand startup, missing
+  prerequisites and host failure. Test a user update, rollback and disable;
+  verify the signed bundle is unchanged and grants remain scoped.
 - [ ] Match every extracted or split baseline case to a released package,
   version, installation path and passing result on each supported surface.
   Record retained cases and any differences in activation or presentation.

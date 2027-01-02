@@ -1,0 +1,74 @@
+{
+  "v": 1,
+  "name": "transfer",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "provider",
+      "principal": "provider-peer",
+      "installation": "1111111111111111111111111111111111111111111111111111111111111111",
+      "epoch": 1,
+      "capabilities": ["provider.stream.v1"],
+      "ports": {"provider": {"id": "broker", "model": "m"}},
+      "behavior": {
+        "expect_enabled_tools_contains": ["host_exec"],
+        "turns": [
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {
+                  "type": "tool_call_ready", "item_key": "item", "provider_ref": "ref",
+                  "tool_name": "host_exec",
+                  "arguments_json": "{\"argv\":[\"/bin/sh\",\"-c\",\"echo $$ >> launches; exec 9>owned; exec /bin/sleep 10\"]}"
+                },
+                {
+                  "type": "turn_finished", "reason": "tool_calls",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          },
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {"type": "text_delta", "item_key": "answer", "text": "done"},
+                {
+                  "type": "turn_finished", "reason": "stop",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          }
+        ]
+      }
+    },
+    {
+      "role": "approval",
+      "principal": "approval-peer",
+      "installation": "2222222222222222222222222222222222222222222222222222222222222222",
+      "epoch": 2,
+      "capabilities": ["approval.decision.v1"],
+      "forbid_body": ["launches", "/bin/sleep"],
+      "behavior": {
+        "expect_tool": "host_exec",
+        "decisions": [{"decision": "allow", "reason": "approved by reference host"}]
+      }
+    }
+  ]
+}

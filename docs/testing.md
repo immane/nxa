@@ -42,6 +42,60 @@ Run the paired Rust suites and cross-transport parity with
 `cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
 See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
 
+Check the [peer v2 candidate](contracts/08-peer-negotiation.md) with
+`python3 -B scripts/check-peer-contract.py` (development-only Python
+`jsonschema` with Draft 2020-12 support). This validates the schema, positive
+and negative values, negotiation refusals and offer/reply relationships
+offline. It does not exercise runtime authorization.
+
+For the separate [Unix peer check](contracts/08-peer-negotiation.md#private-transport-check),
+run `cargo test --locked --offline -p nxa-headless --test peer`, then
+`python3 -B scripts/check-peer.py /absolute/path/to/nxa` against the packaged
+multicall. The latter keeps input open across a partial frame to check the
+callback deadline. No model, workspace or extension credentials are needed.
+
+For the separate [saved revision profile](contracts/08-peer-negotiation.md#private-saved-revision-read),
+run `python3 -B scripts/check-peer-history.py /absolute/path/to/nxa EXPECTED_SHA256`
+with the recorded signed **payload** digest for each build. The script checks
+the digest before each launch and uses disposable revision-6 index fixtures.
+It covers capability isolation, callback veto, cancellation, mismatched and
+changing bindings, replay, disconnect and partial-frame timeout.
+
+For the Unix [runtime peer](contracts/08-peer-negotiation.md#dedicated-runtime-peer),
+run `cargo test --release --locked --offline -p nxa-server --lib server::peer`,
+the independent-host unit tests
+`python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v`,
+and the fixture driver `python3 -B extensions/reference-host/host.py target/debug/nxa`
+after building the multicall. The driver uses disposable projects, copy-only
+role executables, deterministic JSON fixtures, loopback mock providers and
+simulated storage in the reference backend process. Its default run includes
+the optional trusted-bundle launcher proof (`bundled-host`), independent
+no-host Core startup (`no-peer`) and matrix preparation scenarios for context,
+review, profiles, supervisor, multi-agent, dynamic tools, provider/remote
+cancellation, plugin v2 and an independent HTTP client; the launcher reads
+only an explicit canonical trusted bundle directory and never searches the
+workspace, `PATH` or environment; path validation assumes stable ancestor
+directories (descriptor-relative traversal is left for production reuse).
+`--digest SHA256` verifies the candidate before each launch; 26J.5
+uses it for the signed candidate pin. Append `--failures` to add fail-closed
+approval timeout, malformed-reply, disconnect and authenticated
+operator-revocation scenarios. To check feature variants, build the minimal,
+server+web+tui and/or Full multicalls and run
+`python3 -B extensions/reference-host/variants.py --minimal PATH
+[--full PATH] [--server-web-tui PATH]`.
+The development evidence and row mapping are in
+[tasks/evidence/26j-external-matrix.md](tasks/evidence/26j-external-matrix.md);
+the accepted default-package candidate, pinned-digest commands, outputs and
+final security/permissions review are in
+[tasks/evidence/26j-default-candidate.md](tasks/evidence/26j-default-candidate.md);
+[tasks/evidence/26j-candidate.md](tasks/evidence/26j-candidate.md) remains the
+historical J.5C failed-gate record.
+`python3 -B scripts/check-runtime-peer.py` is a
+compatibility entry point for the same driver. On macOS, build with
+`cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
+and append `--transfer` to exercise a supervised local Development command,
+transfer replay and operator stop.
+
 Command-plugin regressions cover v1 positional arguments, v2 schema validation
 and complete approval previews, literal JSON stdin, concurrent input/output,
 deadline handling, and catalog import/revocation. Run the focused Rust tests
@@ -84,10 +138,52 @@ restore them. An actual native artifact requires
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
-The Linux archive uses the size-focused `release-linux-package` profile but
-keeps the same `.tar.gz` layout and container feature. The Linux archive and
-i686 WebVM package build with esbuild 0.28.2 minifying the embedded Web assets
-by default; the WebVM rootfs keeps the kernel-compatible gzip format (compressed
+Surface selection is compile-time only in `nxa-cli`: default features are
+`tui`, `web` and `app` (`app` implies `web`). Release packages use these fixed
+variants:
+
+- **minimal:** `--no-default-features --features session-tasks-internal`
+  (CLI, `headless --stdio`, Server API; TUI/Web/App disabled).
+- **server+web+tui:** `--no-default-features --features
+  tui,web,session-tasks-internal` (CLI, headless, Server, TUI and embedded Web;
+  no desktop App).
+- **full:** `--no-default-features --features tui,web,app,session-tasks-internal`
+  (all surfaces; macOS Full DMG).
+
+`scripts/package-release.py --variant minimal|server-web-tui|full` builds native
+macOS arm64 and Linux x86_64 `.tar.gz` archives with install metadata and
+SHA-256 sidecars. macOS builds use `release-package` and are code-signed with
+`NXA_CODESIGN_IDENTITY` (default ad-hoc for the `0.7` beta; a future stable
+release requires Developer ID).
+Linux uses the size-focused `release-linux-package` profile. Windows builds
+`--variant minimal` through `packaging/windows/build.py` as a deterministic
+`.tar.gz`; its default `--variant full` keeps the existing desktop/portable ZIP.
+The release matrix publishes minimal and server-web-tui for macOS arm64/Linux
+x86_64, Full macOS DMG, Windows minimal `.tar.gz` plus Full ZIP, and the
+unchanged i686 WebVM binary. Container remains omitted from default packages
+and is enabled only by explicit feature builds. Disabled TUI/Web entry points
+must fail explicitly. Full macOS uses the Swift AppKit/WebKit launcher; the
+legacy `core-minimal` DMG measurement option remains for historical comparisons
+only and is not a release artifact.
+
+The Linux workflow verifies both native `.tar.gz` variants. Linux uses the
+size-focused `release-linux-package` profile. `scripts/install.sh` builds
+separate binaries with Server Web and session tasks enabled. Verify a terminal
+archive and its manifest, checksums, signature and payload with
+`python3 -B scripts/check-terminal-package.py ARCHIVE --variant
+minimal|server-web-tui [--extract-to EMPTY_DIR]`. Generate macOS Homebrew
+formulae after building the signed archives with
+`python3 scripts/package-homebrew-formula.py ARCHIVE --variant
+minimal|server-web-tui --tag vX.Y.Z --output FORMULA.rb`. The tap repository is
+`immane/homebrew-tap`, tap name `immane/tap`, with formula `nxa` for
+server-web+tui and `nxa-runtime` for minimal; both install the executable `nxa`
+and conflict with each other. The tap repository and final release URLs are
+operator metadata. The archive layout installs the signed binary and config
+helper under `libexec/nxa`; the generated formula links `bin/nxa` to that
+payload so the helper stays beside the executable.
+The native archives and i686 WebVM package
+build with esbuild 0.28.2 minifying the embedded Web assets by default; the
+WebVM rootfs keeps the kernel-compatible gzip format (compressed
 with zopfli) and does not require a kernel rebuild. The Linux workflow installs
 into a path with spaces and runs the CLI and both PTY fixtures against the
 installed `nxa`. With the distribution's `bubblewrap` installed, run
@@ -468,9 +564,9 @@ On Linux, use `@esbuild/linux-x64@0.28.2` and point `NXA_ESBUILD` at
 and pins the same tool, and its rootfs archive uses standard gzip compressed by
 zopfli so the existing kernel can decompress it without a rebuild. Unset
 `NXA_ESBUILD` for ordinary development with the original Web sources.
-Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
-candidate. Both invocations report the repacked size and reject oversized
-images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify
+Use `scripts/package-macos-dmg.sh "$OUT"` for a signed local Full App
+candidate. The packager reports the repacked size and rejects oversized
+images. Run `sh scripts/check-macos-dmg.sh "$OUT/nxa-macos-arm64.dmg"` to verify
 the image and copied App signature and run the multicall PTY fixtures
 against `nxa.app/Contents/Resources/nxa`, and check bare `nxa`, `nxa config`,
 one-shot, and Server config/project validation. The App requires local port
@@ -481,12 +577,15 @@ child left running.
 
 ### Local macOS App build and update rules
 
-The macOS and Linux release scripts and `scripts/install.sh` enable both
-`container` and `session-tasks-internal` by default. Use the packaging scripts
-rather than a plain `cargo build` when validating a release App: a plain build
-omits `session-tasks-internal` unless requested, and omits Web asset
-minification when `NXA_ESBUILD` is unset. These rules must be followed for any
-local App update:
+The macOS and Linux release scripts and `scripts/install.sh` enable
+`session-tasks-internal` by default and omit `container`. Container remains an
+explicit compile-time feature for development and companion builds; its
+supported distribution is restored in Task 29. Only the macOS Full DMG is
+subject to the strict `< 1,474,560` byte gate. Use the packaging scripts rather
+than a plain `cargo build` when validating a release package: a plain build
+omits `session-tasks-internal` unless requested, and omits Web asset minification
+when `NXA_ESBUILD` is unset. These rules must be followed for any local package
+update:
 
 1. **Pinned Web minifier.** Set `NXA_ESBUILD` to esbuild 0.28.2 as shown above.
    `crates/nxa-server/build.rs` minifies `app.js`, `app.css`, `i18n.mjs` and
@@ -498,14 +597,16 @@ local App update:
    overwrite an existing `nxa.app` or `nxa-macos-arm64.dmg`. Build with:
    `NXA_ESBUILD=... CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh
    "$PWD/dist/<fresh-name>"`. It builds the `release-package` multicall with
-   `--features container,session-tasks-internal`, signs with 16 KiB pages,
-   repacks the ULMO DMG and enforces the strict `< 1,474,560` byte limit.
-   For the [Task 25A comparison](tasks/25-core-stabilization-and-modularization.md#25a--measure-the-actual-release),
-   repeat with `--measurement-no-container OUT` under the same environment.
-   This requires an explicit output directory, writes to
-   `OUT/measurement-no-container/` and keeps `session-tasks-internal` enabled.
-   Run `scripts/check-macos-dmg.sh` on both images. The comparison image is
-   for measurement only; it provides no replacement Container backend.
+   `--features session-tasks-internal`, signs with 16 KiB pages, repacks the
+   ULMO DMG and enforces the strict `< 1,474,560` byte limit. The legacy
+   `--variant core-minimal` and `--measurement-no-container` options remain
+   compatibility paths for historical measurement layouts, not 26M release
+   artifacts; `--measurement-no-container OUT` requires an explicit output
+   directory and writes the same default feature set to
+   `OUT/measurement-no-container/`. Packaged Web builds
+   also trim leading indentation from `index.html` into build output only; the
+   source asset stays unchanged. Run `scripts/check-macos-dmg.sh` on the Full
+   DMG. This provides no replacement Container backend.
    For the experimental host, use `--measurement-companion OUT` instead.
    This selects `container-companion,session-tasks-internal` and writes to
    `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/apps/container/README.md#local-container-backend-companion)

@@ -1,0 +1,91 @@
+{
+  "v": 1,
+  "name": "remote-cancel",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "provider",
+      "principal": "remote-cancel-provider",
+      "installation": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+      "epoch": 63,
+      "capabilities": ["provider.stream.v1"],
+      "ports": {"provider": {"id": "broker", "model": "m"}},
+      "behavior": {
+        "expect_enabled_tools_exact": ["peer_read"],
+        "turns": [
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {
+                  "type": "tool_call_ready", "item_key": "pending", "provider_ref": "ref-pending",
+                  "tool_name": "peer_read", "arguments_json": "{\"value\":\"pending\"}"
+                },
+                {
+                  "type": "turn_finished", "reason": "tool_calls",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          },
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {"type": "text_delta", "item_key": "answer", "text": "should not finish"},
+                {
+                  "type": "turn_finished", "reason": "stop",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          }
+        ]
+      }
+    },
+    {
+      "role": "approval",
+      "principal": "remote-cancel-approval",
+      "installation": "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4",
+      "epoch": 64,
+      "capabilities": ["approval.decision.v1"],
+      "behavior": {
+        "expect_tool": "peer_read",
+        "decisions": [{"decision": "allow", "reason": "approved pending backend call"}]
+      }
+    },
+    {
+      "role": "tools",
+      "principal": "remote-cancel-tools",
+      "installation": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "epoch": 65,
+      "capabilities": ["tool.invoke.v1"],
+      "ports": {"tools": {"backend": "remote-cancel-backend", "entries": [{
+        "id": "peer_read",
+        "description": "Pending remote backend call for cancellation",
+        "input_schema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"], "additionalProperties": false},
+        "access": "read",
+        "capability": "tool.invoke.v1"
+      }]}},
+      "behavior": {
+        "tool_outcomes": {
+          "peer_read": {"status": "succeeded", "effect": "known_applied", "content": "late remote result", "truncated": false, "pending_polls": 64}
+        }
+      }
+    }
+  ]
+}

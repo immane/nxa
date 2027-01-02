@@ -6,7 +6,7 @@
 //! subscribers receive copies without blocking the reader. No text,
 //! reasoning, tool arguments or approval details enter a projection.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use nxa_core::{EventPayload, RunEvent, RunOutcome};
 use serde_json::{Value, json};
@@ -72,6 +72,7 @@ pub enum ProjectionOutcome {
 }
 
 pub struct Projection {
+    lifecycle: bool,
     epoch: u64,
     session: String,
     run: String,
@@ -85,6 +86,7 @@ impl Projection {
     #[must_use]
     pub fn new(epoch: u64, session: &str, run: &str) -> Self {
         Self {
+            lifecycle: false,
             epoch,
             session: session.to_owned(),
             run: run.to_owned(),
@@ -92,6 +94,16 @@ impl Projection {
             terminal: false,
             last_source: None,
             seen: VecDeque::new(),
+        }
+    }
+
+    /// Add redacted transition facts only for explicitly selected independent
+    /// streams. The original scoped stream keeps its closed event vocabulary.
+    #[must_use]
+    pub fn lifecycle(epoch: u64, session: &str, run: &str) -> Self {
+        Self {
+            lifecycle: true,
+            ..Self::new(epoch, session, run)
         }
     }
 
@@ -153,9 +165,36 @@ impl Projection {
                         nxa_core::PersistenceState::Saved => "saved",
                         nxa_core::PersistenceState::SaveFailed => "save-failed",
                     },
-                    "error": finished.error().map(nxa_core::AgentError::message),
+                    "error": finished.error().map(|_| "run failed"),
                 }),
             },
+            _ if self.lifecycle => {
+                let kind = match payload {
+                    EventPayload::UserSteered { .. } => "run.steered",
+                    EventPayload::ChildDelivered(_) => "task.delivered",
+                    EventPayload::ModelRequestStarted { .. } => "model.started",
+                    EventPayload::ModelRequestFinished { .. } => "model.finished",
+                    EventPayload::ModelResponseDiscarded { .. } => "model.discarded",
+                    EventPayload::ModelRequestRetrying { .. } => "model.retrying",
+                    EventPayload::ToolStarted(_) => "tool.started",
+                    EventPayload::ToolFinished(_) => "tool.finished",
+                    _ => return Ok(None),
+                };
+                let detail = match payload {
+                    EventPayload::ModelRequestStarted { turn, .. }
+                    | EventPayload::ModelRequestFinished { turn, .. }
+                    | EventPayload::ModelResponseDiscarded { turn, .. }
+                    | EventPayload::ModelRequestRetrying { turn, .. } => {
+                        json!({"turn": turn.as_str()})
+                    }
+                    _ => json!({}),
+                };
+                ProjectionBody {
+                    kind,
+                    terminal: false,
+                    detail,
+                }
+            }
             _ => return Ok(None),
         };
         let bytes = serde_json::to_vec(&mapped.detail).map_err(|_| ProjectionError::Limit)?;
@@ -260,6 +299,7 @@ pub enum PollOutcome {
 }
 
 struct Subscriber {
+    id: u64,
     queue: VecDeque<(ProjectedEvent, usize)>,
     bytes: usize,
     loss: Option<LossReason>,
@@ -269,7 +309,8 @@ struct Subscriber {
 /// overflow marks only that subscriber lost and invalidates its cursor.
 pub struct ProjectionHub {
     projection: Projection,
-    subscribers: BTreeMap<u64, Subscriber>,
+    // Monotonic IDs keep this small, bounded list sorted for polling.
+    subscribers: Vec<Subscriber>,
     next_id: u64,
     max_subscribers: usize,
     max_events: usize,
@@ -297,7 +338,7 @@ impl ProjectionHub {
     ) -> Self {
         Self {
             projection,
-            subscribers: BTreeMap::new(),
+            subscribers: Vec::new(),
             next_id: 1,
             max_subscribers: max_subscribers.max(1),
             max_events: max_events.max(1),
@@ -306,28 +347,29 @@ impl ProjectionHub {
         }
     }
 
+    /// A terminal projection has no replay buffer. Late readers need a snapshot.
     pub fn subscribe(&mut self) -> Result<u64, LossReason> {
-        if self.closed {
+        if self.closed || self.projection.terminal {
             return Err(LossReason::Closed);
         }
         if self.subscribers.len() >= self.max_subscribers {
             return Err(LossReason::Overflow);
         }
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        self.subscribers.insert(
+        self.next_id = self.next_id.checked_add(1).ok_or(LossReason::Closed)?;
+        self.subscribers.push(Subscriber {
             id,
-            Subscriber {
-                queue: VecDeque::new(),
-                bytes: 0,
-                loss: None,
-            },
-        );
+            queue: VecDeque::new(),
+            bytes: 0,
+            loss: None,
+        });
         Ok(id)
     }
 
     pub fn unsubscribe(&mut self, id: u64) {
-        self.subscribers.remove(&id);
+        if let Ok(index) = self.subscribers.binary_search_by_key(&id, |s| s.id) {
+            self.subscribers.remove(index);
+        }
     }
 
     pub fn publish(
@@ -338,12 +380,27 @@ impl ProjectionHub {
         if self.closed {
             return Err(ProjectionError::Closed);
         }
-        let outcome = self.projection.project(epoch, event)?;
+        let outcome = match self.projection.project(epoch, event) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // A foreign event cannot invalidate this run. After terminal
+                // delivery is queued, preserve it even if the source misbehaves.
+                if !self.projection.terminal
+                    && !matches!(
+                        error,
+                        ProjectionError::WrongEpoch | ProjectionError::WrongTarget
+                    )
+                {
+                    self.close(LossReason::Closed);
+                }
+                return Err(error);
+            }
+        };
         if let ProjectionOutcome::Emitted(projected) = &outcome {
             let bytes = serde_json::to_vec(&projected.to_json())
                 .map_err(|_| ProjectionError::Limit)?
                 .len();
-            for subscriber in self.subscribers.values_mut() {
+            for subscriber in &mut self.subscribers {
                 if subscriber.loss.is_some() {
                     continue;
                 }
@@ -363,9 +420,10 @@ impl ProjectionHub {
     }
 
     pub fn poll(&mut self, id: u64) -> PollOutcome {
-        let Some(subscriber) = self.subscribers.get_mut(&id) else {
+        let Ok(index) = self.subscribers.binary_search_by_key(&id, |s| s.id) else {
             return PollOutcome::Unknown;
         };
+        let subscriber = &mut self.subscribers[index];
         if let Some(loss) = subscriber.loss {
             return PollOutcome::Gap(loss);
         }
@@ -378,11 +436,15 @@ impl ProjectionHub {
 
     /// Cancels every subscriber without waiting for queued delivery.
     pub fn cancel_all(&mut self) {
+        self.close(LossReason::Cancelled);
+    }
+
+    fn close(&mut self, reason: LossReason) {
         self.closed = true;
-        for subscriber in self.subscribers.values_mut() {
+        for subscriber in &mut self.subscribers {
             subscriber.queue.clear();
             subscriber.bytes = 0;
-            subscriber.loss = Some(LossReason::Cancelled);
+            subscriber.loss = Some(reason);
         }
     }
 }
@@ -606,8 +668,10 @@ pub fn reconcile_reconnect(
 mod tests {
     use super::*;
     use nxa_core::{
-        ApprovalId, AssistantText, CallId, ContextReductionMethod, EventPayload, RequestId,
-        RunFinished, RunId, SessionId, TurnId, Usage, UsageFinality,
+        ApprovalId, AssistantText, CallId, ContextReductionMethod, EffectState, ErrorCategory,
+        EventPayload, Evidence, ExecutionStatus, OutputLimitNotice, RequestId, RunFinished, RunId,
+        SessionId, ToolFinishedInfo, ToolId, ToolOutcome, ToolStartedInfo, TurnId, Usage,
+        UsageFinality,
     };
 
     fn run_event(seq: u64, payload: EventPayload) -> RunEvent {
@@ -732,6 +796,250 @@ mod tests {
         );
     }
 
+    fn lifecycle_sample() -> Vec<(RunEvent, &'static str)> {
+        let turn = TurnId::new("turn-one").unwrap();
+        let tool = ToolId::new("host_write", nxa_core::M0_REVISION).unwrap();
+        let call = CallId::new("call-secret").unwrap();
+        let child = nxa_core::provider::ChildCompletion::new(
+            RunId::new("run-one").unwrap(),
+            RequestId::new("secret-job").unwrap(),
+            nxa_core::provider::ChildStatus::Completed,
+            "secret child result".into(),
+            false,
+        )
+        .unwrap();
+        let outcome = ToolOutcome::new(
+            ExecutionStatus::Succeeded,
+            EffectState::KnownApplied,
+            Evidence::HostObserved,
+            "secret tool result",
+            false,
+        )
+        .unwrap();
+        let payloads = [
+            (
+                EventPayload::UserSteered {
+                    request: RequestId::new("secret-request").unwrap(),
+                    text: "secret steering text".into(),
+                },
+                "run.steered",
+            ),
+            (EventPayload::ChildDelivered(child), "task.delivered"),
+            (
+                EventPayload::ModelRequestFinished {
+                    turn: turn.clone(),
+                    response_validated: true,
+                },
+                "model.finished",
+            ),
+            (
+                EventPayload::ModelResponseDiscarded {
+                    turn: turn.clone(),
+                    output_limit: Some(OutputLimitNotice::Text),
+                    retry: true,
+                },
+                "model.discarded",
+            ),
+            (
+                EventPayload::ModelRequestRetrying {
+                    turn,
+                    attempt: 1,
+                    max_attempts: 2,
+                    delay_seconds: 3,
+                    category: ErrorCategory::Timeout,
+                },
+                "model.retrying",
+            ),
+            (
+                EventPayload::ToolStarted(ToolStartedInfo {
+                    call: call.clone(),
+                    tool,
+                    args_preview: Some("secret args preview".into()),
+                }),
+                "tool.started",
+            ),
+            (
+                EventPayload::ToolFinished(ToolFinishedInfo { call, outcome }),
+                "tool.finished",
+            ),
+        ];
+        payloads
+            .into_iter()
+            .enumerate()
+            .map(|(seq, (payload, kind))| (run_event(seq as u64 + 1, payload), kind))
+            .collect()
+    }
+
+    #[test]
+    fn lifecycle_projection_is_opted_in_redacted_and_guarded() {
+        let epoch = 7;
+        let mut base = Projection::new(epoch, "session-one", "run-one");
+        let mut opted = Projection::lifecycle(epoch, "session-one", "run-one");
+        for projection in [&mut base, &mut opted] {
+            assert!(matches!(
+                projection.project(epoch, &started(0)),
+                Ok(ProjectionOutcome::Emitted(_))
+            ));
+        }
+        for (seq, (event, kind)) in lifecycle_sample().into_iter().enumerate() {
+            assert_eq!(
+                base.project(epoch, &event).unwrap(),
+                ProjectionOutcome::Filtered
+            );
+            let ProjectionOutcome::Emitted(projected) = opted.project(epoch, &event).unwrap()
+            else {
+                panic!("{kind} emits");
+            };
+            assert_eq!(projected.kind, kind);
+            assert_eq!(projected.cursor, seq as u64 + 1);
+            assert_eq!(
+                projected.detail,
+                if kind.starts_with("model.") {
+                    json!({ "turn": "turn-one" })
+                } else {
+                    json!({})
+                }
+            );
+            let serialized = serde_json::to_string(&projected.to_json()).unwrap();
+            assert!(!serialized.contains("secret"), "{kind} leaked secret data");
+            if seq == 0 {
+                assert_eq!(
+                    opted.project(epoch, &event).unwrap(),
+                    ProjectionOutcome::Duplicate
+                );
+            }
+        }
+        let next = usage(9);
+        assert_eq!(opted.project(epoch, &next), Err(ProjectionError::SourceGap));
+        let error = nxa_core::AgentError::new(
+            ErrorCategory::Unavailable,
+            "secret adapter failure",
+            nxa_core::RetryGuidance::DoNotRetry,
+        )
+        .unwrap();
+        let terminal_event = run_event(
+            8,
+            EventPayload::RunFinished(
+                RunFinished::new(
+                    RunOutcome::Failed,
+                    nxa_core::PersistenceState::Ephemeral,
+                    None,
+                )
+                .unwrap()
+                .with_error(error),
+            ),
+        );
+        let ProjectionOutcome::Emitted(terminal) = opted.project(epoch, &terminal_event).unwrap()
+        else {
+            panic!("terminal emits");
+        };
+        assert_eq!(terminal.cursor, 8);
+        assert!(terminal.terminal);
+        assert_eq!(terminal.detail["error"], "run failed");
+        assert!(
+            !serde_json::to_string(&terminal.to_json())
+                .unwrap()
+                .contains("secret adapter failure")
+        );
+        assert_eq!(
+            opted.project(epoch, &next),
+            Err(ProjectionError::AfterTerminal)
+        );
+    }
+
+    #[test]
+    fn independent_v1_lifecycle_fixture_matches_projector_and_omits_from_legacy() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../extensions/protocol/fixtures/independent-v1.json"
+        ))
+        .expect("independent-v1 fixture is JSON");
+        assert_eq!(fixture["version"], 1);
+        assert_eq!(fixture["stream"], "independent-v1");
+        let epoch = fixture["epoch"].as_u64().expect("epoch");
+        assert_eq!(epoch, 7);
+        assert_eq!(fixture["session"], "session-one");
+        assert_eq!(fixture["run"], "run-one");
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 8);
+
+        let mut events: Vec<RunEvent> = lifecycle_sample()
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect();
+        let turn = TurnId::new("turn-one").unwrap();
+        events.push(run_event(
+            8,
+            EventPayload::ModelRequestStarted {
+                turn,
+                purpose: nxa_core::ModelRequestPurpose::Task,
+                estimated_input_tokens: Some(12),
+                raw_estimated_input_tokens: Some(12),
+                estimate_scale_millis: 1,
+                context_window_tokens: Some(4096),
+                context_trigger_percent: 80,
+                context_target_percent: 50,
+                compaction_strategy: nxa_core::ContextCompactionStrategy::Summarize,
+                max_output_tokens: Some(512),
+                projected_tool_outputs: 1,
+            },
+        ));
+
+        let mut opted = Projection::lifecycle(epoch, "session-one", "run-one");
+        let mut legacy = Projection::new(epoch, "session-one", "run-one");
+        let initial = started(0);
+        assert!(matches!(
+            opted.project(epoch, &initial),
+            Ok(ProjectionOutcome::Emitted(_))
+        ));
+        assert!(matches!(
+            legacy.project(epoch, &initial),
+            Ok(ProjectionOutcome::Emitted(_))
+        ));
+        for (index, (event, case)) in events.iter().zip(cases).enumerate() {
+            assert_eq!(
+                case["legacy"], "filtered",
+                "fixture must require legacy omission"
+            );
+            assert_eq!(
+                legacy.project(epoch, event).unwrap(),
+                ProjectionOutcome::Filtered,
+                "legacy projection must omit {}",
+                case["kind"]
+            );
+            let ProjectionOutcome::Emitted(projected) = opted.project(epoch, event).unwrap() else {
+                panic!("independent lifecycle projection omitted {}", case["kind"]);
+            };
+            assert_eq!(projected.kind, case["kind"].as_str().expect("fixture kind"));
+            assert!(!projected.terminal);
+            let actual = projected.to_json();
+            assert_eq!(actual, case["expected"]);
+            assert_eq!(actual["terminal"], false);
+            assert_eq!(actual["cursor"], index as u64 + 1);
+            assert_eq!(actual["source_sequence"], index as u64 + 1);
+            let serialized = serde_json::to_string(&actual).unwrap();
+            assert!(
+                !serialized.to_lowercase().contains("secret"),
+                "{} leaked sensitive data: {serialized}",
+                case["kind"]
+            );
+            for sensitive in case["sensitive"].as_array().expect("sensitive list") {
+                let sensitive = sensitive.as_str().expect("sensitive string");
+                assert!(
+                    !serialized.contains(sensitive),
+                    "{} leaked {sensitive:?}: {serialized}",
+                    case["kind"]
+                );
+            }
+        }
+        let next = usage(9);
+        let ProjectionOutcome::Emitted(legacy_usage) = legacy.project(epoch, &next).unwrap() else {
+            panic!("legacy projection resumes after filtered lifecycle events");
+        };
+        assert_eq!(legacy_usage.kind, "usage.updated");
+        assert_eq!(legacy_usage.cursor, 1);
+        assert_eq!(legacy_usage.source_sequence, 9);
+    }
+
     #[test]
     fn projection_rejects_conflicting_duplicates_and_source_gaps() {
         let mut filtered = Projection::new(1, "session-one", "run-one");
@@ -820,6 +1128,45 @@ mod tests {
             hub.publish(3, &finished(4, RunOutcome::Completed)),
             Err(ProjectionError::Closed)
         ));
+    }
+
+    #[test]
+    fn source_gap_invalidates_all_live_queues_but_foreign_epochs_do_not() {
+        let mut hub = ProjectionHub::new(3, "session-one", "run-one");
+        let fast = hub.subscribe().unwrap();
+        let slow = hub.subscribe().unwrap();
+        hub.publish(3, &started(0)).unwrap();
+        assert_eq!(hub.publish(4, &usage(1)), Err(ProjectionError::WrongEpoch));
+        assert!(matches!(hub.poll(fast), PollOutcome::Next(e) if e.cursor == 0));
+        assert_eq!(hub.publish(3, &usage(2)), Err(ProjectionError::SourceGap));
+        for id in [fast, slow] {
+            assert_eq!(hub.poll(id), PollOutcome::Gap(LossReason::Closed));
+        }
+        assert_eq!(hub.subscribe(), Err(LossReason::Closed));
+        assert_eq!(hub.publish(3, &usage(1)), Err(ProjectionError::Closed));
+    }
+
+    #[test]
+    fn detached_observer_does_not_consume_another_readers_terminal() {
+        let mut hub = ProjectionHub::new(3, "session-one", "run-one");
+        let detached = hub.subscribe().unwrap();
+        let remaining = hub.subscribe().unwrap();
+        hub.publish(3, &started(0)).unwrap();
+        hub.unsubscribe(detached);
+        let replacement = hub.subscribe().unwrap();
+        hub.publish(3, &finished(1, RunOutcome::Completed)).unwrap();
+        assert_eq!(hub.subscribe(), Err(LossReason::Closed));
+        assert_eq!(
+            hub.publish(3, &usage(2)),
+            Err(ProjectionError::AfterTerminal)
+        );
+        assert_eq!(hub.poll(detached), PollOutcome::Unknown);
+        assert!(
+            matches!(hub.poll(replacement), PollOutcome::Next(e) if e.terminal && e.cursor == 1)
+        );
+        assert!(matches!(hub.poll(remaining), PollOutcome::Next(e) if e.cursor == 0));
+        assert!(matches!(hub.poll(remaining), PollOutcome::Next(e) if e.terminal && e.cursor == 1));
+        assert_eq!(hub.poll(remaining), PollOutcome::Empty);
     }
 
     fn cursor() -> ObservationCursor {

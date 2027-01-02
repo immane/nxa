@@ -23,13 +23,13 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="nxa-Diskette mit der Beschriftung 1,44 MB" width="216" /><br />
   <strong>Ein Coding-Agent, der auf eine Diskette passt.</strong><br />
-  Ein Mac-Disk-Image mit 1,39 MiB. Fünf Arten zu starten.<br />
+  Ein Mac-Disk-Image mit 1,38 MiB. Fünf Arten zu starten.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Lizenz: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Phase: Beta" /></a>
+  <a href="../tasks/26-final-core-boundary-and-freeze.md"><img src="https://img.shields.io/badge/Stage-0.7.0--beta.0-orange.svg" alt="Phase: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -45,11 +45,32 @@ um zwischen **Plan** und **Build** zu wechseln. Wähle im Web-Client **Nur lesen
 um ohne Änderungen oder Befehle zu untersuchen. Dieselbe Rust-Runtime treibt
 beide Oberflächen und die Desktop-Apps an.
 
-**[v0.6.0-beta ist veröffentlicht](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** Unter macOS und Linux
-kannst du ein Projekt untersuchen, mehrere Dateien bearbeiten, Prüfungen
-ausführen und Fehler beheben, ohne Docker, Plugins oder ein SDK zu installieren.
-Ein Upgrade von v0.5.4-beta.1 behält deine Konfiguration, deine gespeicherten
-Sitzungen und deine Plugin-Berechtigungen bei.
+**[v0.6.1-beta ist die neueste veröffentlichte Version](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).**
+Die Linie **0.7.0-beta.0** ist die aktuelle Beta/Vorabversion unter Task 26: Sie
+ergänzt die eingefrorene Kern-/Erweiterungsgrenze, die drei lokalen
+Berechtigungsmodi (Strict, Development und vom Bediener ausgewähltes
+Unrestricted) sowie die 0.7-Beta-Paketmatrix; eine stabile Version `0.7.0` ist
+nicht geplant. Unter macOS und Linux kannst du ein Projekt untersuchen, mehrere
+Dateien bearbeiten, Prüfungen ausführen und Fehler beheben, ohne Docker, Plugins
+oder ein SDK zu installieren. Ein Upgrade von v0.6.0-beta behält deine
+Konfiguration, deine gespeicherten Revision-6-Sitzungen und deine
+Plugin-Berechtigungen bei.
+
+> **Windows Beta:** Natives Windows x64 ist weiterhin eine eingeschränkte Beta:
+> TUI- und Headless-Sitzungen können nur lesen und auflisten; der Desktop- /
+> Windows-Beta-Server ergänzt begrenzte Suche, das Anlegen neuer Dateien und
+> MXC-PowerShell mit festem Aufrufmuster. Es gibt kein `host_patch`, kein
+> Überschreiben, keine Skills, Helpers, Plugins, Hintergrundaufgaben, Container,
+> Peer-Runtime oder Modi Development/Unrestricted. Der Desktop-Launcher benötigt
+> außerdem WebView2 und die separat verteilte, gepinnte MXC-Komponente. Die
+> native Windows-Parität mit macOS/Linux ist ein Plattform-Arbeitspaket nach dem
+> Freeze und bleibt der Weg zum vollen Funktionsumfang für NTFS-Checkouts direkt
+> am Ort. Die Windows Beta arbeitet mit dem oben beschriebenen eingeschränkten
+> Toolset direkt auf NTFS. Für den vollständigen Funktionsumfang nutze heute die
+> macOS-/Linux-Pakete; WSL2 kann das Linux-x86_64-Paket für Repositories im
+> WSL-ext4-Dateisystem ausführen, aber NTFS-Checkouts unter `/mnt/c` sind kein
+> validierter Weg zum vollen Funktionsumfang. Siehe
+> [Details zum Windows-Paket](../../packaging/windows/README.md).
 
 ## In Aktion
 
@@ -132,7 +153,7 @@ flowchart TB
 
 | Messung | Ergebnis |
 | --- | --- |
-| [Apple-Silicon-DMG, veröffentlichte v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 bytes** — die App, Web-Client, Server, CLI und TUI passen auf eine 1,44-MB-Diskette. |
+| [Task-26-Beta-Verifikation des Full-DMG](../tasks/evidence/26m-prerequisites.md) | **1,443,238 Bytes** — die App, Web-Client, Server, CLI und TUI passen auf eine 1,44-MB-Diskette, 31,322 Bytes unter dem strengen Grenzwert. Nur das Full-DMG unterliegt der Größenbeschränkung. |
 | [Lokaler Server, Messung des 0.6.0-beta-Kandidaten](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** Median vom Start bis zum ersten erfolgreichen Healthcheck über sieben Starts · **7.53 MiB** Median-RSS im Leerlauf. Es wurde kein Modellanbieter konfiguriert. |
 | [Aufwärmstart des Terminals, M0-Referenz-Builds](../tasks/04-m0-gates.md) | **12.4 ms** auf Linux x86_64 · **32.3 ms** auf macOS arm64. Median der Zeit bis zur ersten Eingabereaktion über 30 Starts pro Host, ohne Modelllatenz. |
 | TUI + Headless nach 10 Runden in einer lokalen Playground-VM | **3.35 MiB** Proportional Set Size (PSS) · **7.63 MiB** summierte Resident Set Size (RSS). |
@@ -205,8 +226,11 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 ## Was du tun kannst
 
 - **Prüfe eine Änderung.** Durchsuche ein Projekt, folge einem Aufruf über
-  Dateien hinweg und führe Prüfungen mit sandboxisierten Befehlen aus. Bitte
-  nxa, den Diff zu erklären, bevor du Änderungen vornimmst.
+  Dateien hinweg und führe Prüfungen im ausgewählten Berechtigungsmodus aus:
+  sandboxisiertes Development (Standard), Strict oder vom Bediener
+  ausgewähltes Unrestricted für Umgebungen, in denen eine externe VM die
+  Isolierung übernimmt. Bitte nxa, den Diff zu erklären, bevor du Änderungen
+  vornimmst.
 - **Wähle dein Modell.** Nutze Free, verbinde einen Anbieter wie DeepSeek,
   OpenAI, Anthropic oder OpenRouter oder führe [Ollama lokal aus](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end).
 - **Arbeite weiter, während der Agent läuft.** In Web und Desktop kannst du
@@ -215,26 +239,35 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   Projekten können Helpers parallel erkunden oder separate Dateien bearbeiten.
 - **Prüfe einen Hintergrundbefehl.** In einer neuen lokalen Entwicklungssitzung
   unter macOS oder Linux kannst du mit `/tasks` in Web oder der gepackten TUI
-  die neueste Ausgabe lesen oder einen Befehl stoppen. Diese Version behebt einen
-  Fehler, bei dem Bytes verloren gehen konnten, wenn mehrere Befehle gleichzeitig
-  Ausgaben erzeugten.
+  die neueste Ausgabe lesen oder einen Befehl stoppen. Die Linie v0.6.1-beta hat
+  einen Fehler behoben, bei dem Bytes verloren gehen konnten, wenn mehrere
+  Befehle gleichzeitig Ausgaben erzeugten.
 - **Mach dort weiter, wo du aufgehört hast.** Schließe unter macOS eine
-  Unterhaltung in der App und setze sie in der TUI fort. Das Wiederherstellen
-  einer Sitzung spielt niemals Tool-Aufrufe erneut ab.
+  Unterhaltung in der App und setze sie in der TUI fort. Unter Windows teilen
+  sich Desktop-, TUI-, Headless- und CLI-Sitzungen einen privaten
+  Revision-6-Checkout-Store. Das Wiederherstellen einer Sitzung spielt niemals
+  Tool-Aufrufe erneut ab.
+- **Verbinde eine Anwendung oder einen unabhängigen Client.** Die
+  [Python-, Rust- und TypeScript-SDKs](../../extensions/README.md) verwenden
+  bereichsgebundene Grants, Beobachtungen und Quittungen, ohne den Bearer des
+  Bedieners oder den Genehmigungskanal zu erhalten; der Peer-v2-Vertrag und der
+  Referenz-Host aus Task 26 bleiben bis zum Produktions-Host aus Task 27
+  experimentell. Siehe [Erweiterungen](#erweiterungen).
 - **Automatisiere eine Aufgabe.** Sende eine [Aufforderung ohne Tools](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
   mit `nxa run "Explain HTTP 429"` oder steuere eine Headless-Sitzung aus [Python](../../extensions/sdk/python/README.md), [Rust](../../extensions/sdk/rust/README.md)
   oder [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Erste Schritte
 
-**Du aktualisierst unter macOS oder Linux?** [Lies zuerst die Versionshinweise](../releases/v0.6.0-beta.md).
-Die Installer unten laden `v0.6.0-beta` herunter und behalten deine Konfiguration,
-deine gespeicherten Sitzungen und deine Plugin-Berechtigungen aus v0.5.4-beta.1 bei.
-Wenn du von v0.5.2-beta.4 oder älter aktualisierst, lies zuerst die
-[Upgrade-Anleitung](../releases/v0.5.2-beta.1.md). Das eigenständige
-Migrationsskript war nur für macOS verfügbar und wurde inzwischen entfernt.
-Bei Revision 5 oder älter [sichere den Sitzungsspeicher und beginne neu](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
-Alte Snapshots werden nicht importiert oder konvertiert.
+**Du aktualisierst?** Lies die [Versionshinweise zu v0.6.1-beta](../releases/v0.6.1-beta.md)
+(neueste veröffentlichte Version). Bestehende Revision-6-Sitzungen, Konfiguration
+und Plugin-Berechtigungen bleiben ab v0.6.0-beta kompatibel; alte, gemischte oder
+mit `.migration.json` markierte Sitzungsspeicher werden unverändert abgelehnt:
+[sichere den alten Speicher und beginne neu](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
+Der aktuelle Speicher importiert oder konvertiert keine alten Snapshots, und die
+Ablehnung lässt die alten Dateien unangetastet. Die 0.7-Beta-Linie bleibt
+Vorabversion; ihr Task-26-Extraktions- und Migrationsprotokoll wird für die
+Beta-Veröffentlichung finalisiert.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -248,47 +281,83 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Unter macOS und Linux legt der Installer `nxa` in `~/.local/bin` ab. Bevor du
-die TUI startest, registriere deinen Projektordner im Projektkatalog des Servers
-oder [ordne den Standard-Arbeitsbereich in `tui.json` zu](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
+Die Installer laden die neuesten veröffentlichten Terminal-Artefakte (derzeit
+`v0.6.1-beta`) herunter und überprüfen deren SHA-256-Prüfsummen. Unter macOS und
+Linux legt der Installer `nxa` in `~/.local/bin` ab. Bevor du die TUI startest,
+registriere deinen Projektordner im Projektkatalog des Servers oder
+[ordne den Standard-Arbeitsbereich in `tui.json` zu](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
 Die TUI benötigt diese Zuordnung, um den gemeinsamen Verlauf zu öffnen.
 
 Führe `nxa` in deinem Projekt aus, wähle **Free (Auto)** oder verbinde einen
 Anbieter und versuche dann: *„Verfolge, wie dieses Projekt startet, und zeig mir,
 wo ich einen Test hinzufügen kann.“*
 Mit `:connect` oder `/connect` fügst du einen Anbieter hinzu, mit `:model`
-wechselst du Modelle. Unter macOS und Linux zeigt `nxa sessions list` gespeicherte
-Sitzungen an.
+wechselst du Modelle. `nxa sessions list` zeigt gespeicherte Sitzungen an (unter
+Windows verwende `.\nxa-cli.exe sessions list --project <checkout> --json`).
+Unter Windows nutzen TUI und Desktop den privaten Revision-6-Checkout-Store;
+alte, gemischte oder nicht unterstützte Snapshot-Layouts werden unverändert
+abgelehnt und können gesichert und zurückgesetzt werden.
 
 [Details zum Installer und Beta-Fallback](../../QUICKSTART.md#install-the-terminal) ·
 [Aus dem Quellcode bauen](../../QUICKSTART.md#start-from-source)
 
-### Desktop- und manuelle Downloads
+### Pakete und manuelle Downloads
 
-Wähle unten ein Paket aus den [GitHub Releases](https://github.com/immane/nxa/releases).
-Jedes enthält das Terminal, den Server mit eingebettetem Web-Client und Headless.
+Die 0.7-Beta-Paketmatrix trennt die vollständige Desktop-App, das
+Terminal-/Browser-Paket server+web+tui und das minimale
+CLI-/Headless-/Server-API-Paket. Nur das macOS-Full-DMG unterliegt der strengen
+Disketten-Grenze von `< 1,474,560` Bytes; minimale Pakete und server+web+tui
+werden ohne diese gemessen. Die `0.7.0-beta.0`-Artefakte und
+Homebrew-Formeln werden unter Task 26M finalisiert; die neueste veröffentlichte
+Version bleibt `v0.6.1-beta`.
 
-| Plattform | Download | Start |
-| --- | --- | --- |
-| macOS, Apple Silicon | `.dmg` | Ziehe `nxa.app` in den Ordner Programme. Für das Terminal führe `/Applications/nxa.app/Contents/Resources/nxa tui` aus. |
-| Linux, x86_64 | `.tar.gz` | Führe im entpackten Verzeichnis `nxa-…` `python3 install.py "$HOME/.local/bin"` aus. Starte `nxa tui` in deinem zugeordneten Projektordner. |
-| Windows 11, x64 | `.zip` | Entpacke die gesamte ZIP-Datei. Führe `.\nxa-cli.exe tui` in PowerShell aus oder öffne `nxa.exe` für die Desktop-Beta mit [WebView2 und MXC](../../packaging/windows/README.md). |
+| Plattform | Paket | Inhalt | Start |
+| --- | --- | --- | --- |
+| macOS, Apple Silicon | **Full** `.dmg` | App, eingebettetes Web, Server, TUI, CLI und Headless | Ziehe `nxa.app` in den Ordner Programme. Für das Terminal führe `/Applications/nxa.app/Contents/Resources/nxa tui` aus. |
+| macOS, Apple Silicon | **server+web+tui** `.tar.gz` / Homebrew `nxa` | CLI, Headless, Server, eingebettetes Web und TUI; keine Desktop-App | Entpacke und führe `python3 install.py "$HOME/.local/bin"` aus. Aus dem [Tap](https://github.com/immane/homebrew-tap): `brew install immane/tap/nxa`. |
+| macOS, Apple Silicon | **minimal** `.tar.gz` / Homebrew `nxa-runtime` | CLI, `headless --stdio` und Server-API; TUI/Web/App deaktiviert | Entpacke und führe `python3 install.py "$HOME/.local/bin"` aus. Aus dem [Tap](https://github.com/immane/homebrew-tap): `brew install immane/tap/nxa-runtime`. |
+| Linux, x86_64 | **minimal** / **server+web+tui** `.tar.gz` | Dieselbe Aufteilung in minimal und server+web+tui ohne Desktop-App | Entpacke und führe `python3 install.py "$HOME/.local/bin"` aus; starte `nxa` für das Terminal oder den Server. |
+| Windows 11, x64 | **minimal** `.tar.gz` | CLI, Headless und Server-API (`nxa-cli.exe`) | Entpacke und führe `.\nxa-cli.exe` für CLI/Headless/Server aus; TUI/Web/App sind deaktiviert. |
+| Windows 11, x64 | **Full** `.zip` | Desktop-App (`nxa.exe`) und Konsole/Backend (`nxa-cli.exe`) mit WebView2/MXC | Entpacke die ZIP-Datei und führe `.\nxa-cli.exe tui` aus, oder öffne `nxa.exe` für die Desktop-Beta. |
+| i686 WebVM | `nxa-i686-linux-musl` | Browser-Gastbinärdatei; unverändert durch Task 26 | Wird vom [Playground](#playground-ausprobieren) verwendet; keine native Installation. |
 
-**Windows-Beta:** Verwende bei einer Neuinstallation das Terminal. Der
-Desktop-Launcher benötigt WebView2 und eine verifizierte MXC-Komponente. Der
-angeheftete MXC-Download ist noch nicht veröffentlicht. Das Terminal läuft ohne MXC.
+Die Homebrew-Formeln `nxa` und `nxa-runtime` installieren beide die ausführbare
+Datei `nxa` und erklären einen Konflikt, installiere daher nur eine davon. Der
+Windows-Beta-Desktop-Launcher erfordert WebView2 und die separat veröffentlichte
+angeheftete [MXC-Komponente](../../packaging/windows/README.md)
+(`mxc-component-v1.1.0`); das Terminal läuft ohne MXC.
 
 ### Den Web-Client lokal ausführen
 
 Führe `nxa server` aus (`.\nxa-cli.exe server` in der Windows-ZIP) und öffne
 [http://127.0.0.1:8471/](http://127.0.0.1:8471/), um die Oberfläche zu erkunden.
-Der Server enthält den Web-Client. Standardmäßig sind Arbeitsbereichs-Tools
-deaktiviert.
+Der Server enthält den Web-Client. Standardmäßig sind Arbeitsbereichs-Tools und
+der Projektkatalog deaktiviert (`--tools none`); das entfernte `--tools fake`
+wird mit dem Hinweis abgelehnt, `--tools none` zu verwenden. Unter macOS und
+Linux verwenden lokale Tools mit `--tools real` standardmäßig Development und
+akzeptieren `--permission-mode strict|development|unrestricted`; nur der
+Bediener darf Unrestricted auswählen, und eine fehlende Sandbox fällt niemals
+von Strict oder Development auf native Ausführung zurück. Unter Linux und macOS
+erstellt oder verwendet ein eigenständiger `nxa server`, der mit `--tools real`
+und seinem erforderlichen Authentifizierungstoken gestartet wurde, bei fehlender
+Tools-Wurzel `~/nxa-workspace` als Standard-Arbeitsbereich anstelle des aktuellen
+Verzeichnisses. Ein explizites `--tools-root` überschreibt
+`defaults.launch.tools_root`, und eine nicht verfügbare explizite Wurzel lässt
+den Start ohne Fallback fehlschlagen; Aufrufer, die das aktuelle Verzeichnis
+benötigen, müssen `--tools-root "$PWD"` übergeben. TUI/Headless, WebVM, die
+explizite Container-Autorisierung und die eigenständige Windows-Beta behalten
+ihre bestehenden Einschränkungen; die Desktop-App verwendet ihr ausgewähltes
+Startverzeichnis weiter. Dieses Standard-Arbeitsbereichsverhalten ist Teil der
+0.7-Beta-Linie und noch nicht in einer veröffentlichten Version enthalten.
 
 Um zu chatten, auch mit **Free (Auto)**, lege `NXA_SERVER_TOKEN` auf ein zufälliges
 hexadezimales Token mit 64 Zeichen fest. Starte `nxa server --auth-token-env NXA_SERVER_TOKEN`
 und gib dasselbe Token in **Einstellungen** ein.
 Damit authentifiziert sich dein Browser beim lokalen Server, nicht beim Modellanbieter.
+Mit einem konfigurierten Modell öffnet der Client direkt den echten Arbeitsbereich;
+ohne konfiguriertes Modell öffnet er die Anbieter-Einrichtung, während
+zustimmungsgebundenes Free (Auto) verfügbar bleibt, und er startet niemals eine
+simulierte Unterhaltung.
 Siehe [Web-Einrichtung](../design/14-web-client.md) für Projekt-Tools und Berechtigungen.
 
 ## Architektur
@@ -296,13 +365,20 @@ Siehe [Web-Einrichtung](../design/14-web-client.md) für Projekt-Tools und Berec
 Das gepackte Terminal spricht über stdio mit einem privaten Headless-Kindprozess.
 Browser und Desktop-Apps verwenden den Loopback-HTTP/SSE-Server. Beide Pfade
 nutzen `nxa-bootstrap`, um dieselbe Runtime zusammenzusetzen, die für Ausführung,
-Richtlinien und Abbruch zuständig ist.
-[Wie die Transporte sich eine Engine teilen](../tasks/17-shared-engine-bootstrap.md)
+Zulassung, Berechtigungen, menschliche Genehmigung, Anmeldedaten,
+Arbeitsbereichsisolierung, Budgets, Abbruch und dauerhafte Konsistenz zuständig
+ist. Sie sieht einen authentifizierten Peer und bereichsgebundene Anfragen, keine
+Erweiterungsregistrierung; externe Peers erhalten niemals den Bearer des
+Bedieners, den menschlichen Genehmigungskanal oder eine uneingeschränkte private
+Pipe.
+[Wie die Transporte sich eine Engine teilen](../tasks/17-shared-engine-bootstrap.md) ·
+[Task-26-Erweiterungsgrenze](../tasks/26-final-core-boundary-and-freeze.md)
 
 ```mermaid
 flowchart TB
     TUI["TUI<br/>Terminalpräsentation"]
     Web["Web / Desktop-App<br/>Browser oder System-Webview"]
+    CLI["CLI / One-Shot"]
 
     subgraph Transports["Transport-Adapter"]
         Headless["Headless-stdio-Adapter<br/>Private Pipes + nxa-wire-Frames"]
@@ -311,48 +387,55 @@ flowchart TB
 
     Bootstrap["nxa-bootstrap<br/>Konfiguration, Anmeldedaten, Tools, Richtlinien, Store"]
     Core["Domänenkern<br/>Typen, Übergänge, Verträge"]
-    Runtime["Agent-Runtime<br/>Richtlinien, Lebenszyklus, Abbruch"]
+    Runtime["Agent-Runtime<br/>Zulassung, Läufe, Budgets, Abbruch"]
+    Modes["Ausführungsrichtlinie<br/>Development-Sandbox · Strict-Genehmigungen<br/>Unrestricted nur für Bediener (externe VM)"]
     Context["Kontext-Engine: nxa-context<br/>Schätzung, sichere Reduktion, Speicherprojektion"]
     Provider["Anbieter-Adapter<br/>Protokoll und Direkt-/Relay-Routing"]
     Tools["Tool-Ausführungsadapter"]
-    Container["Container-Umgebungs-Crate<br/>Gateway, Worker, Zuordnung, Lebenszyklus"]
+    Container["Container-Umgebungs-Crate<br/>Explizites Feature-Build<br/>in 0.7-Beta-Standardpaketen nicht enthalten"]
     Store["nxa-session<br/>TUI-Standard; Server optional"]
     Builtin["Eingebaute Rust-Coding-Tools"]
     Bridge["Befehls-Plugin-Adapter<br/>Manifest + sandboxisierte Laufzeit"]
     Plugins["Vom Benutzer installierte lokale Befehle<br/>Prüfungen, LSP, MCP-Brücke"]
-    App["Optionaler Anwendungs-Host / SDK<br/>Python · Rust · TypeScript"]
-    Extension["nxa-extensions<br/>Bereichsgebundene Grants, Quittungen, Beobachtung, Protokoll"]
+    Client["SDKs / unabhängige Clients / Referenz-Peer<br/>Python · Rust · TypeScript · Test-Host"]
+    Boundary["nxa-extensions-Grenze<br/>Bereichsgebundene Grants, Beobachtungen, Callbacks, Quittungen<br/>kein Bearer, Genehmigungskanal oder uneingeschränkte Pipe"]
 
     TUI <-->|Befehle / Ereignisse| Headless
+    CLI -->|One-Shot| Bootstrap
     TUI -. "In-Process-Entwicklungs-Backend" .-> Bootstrap
     Web <-->|HTTP + SSE| Server
     Headless --> Bootstrap
     Server --> Bootstrap
     Bootstrap -->|Sitzungsaufbau| Runtime
-    Bootstrap -. "optionale Container-Komposition" .-> Container
+    Bootstrap -. "explizite Container-Komposition" .-> Container
     Bootstrap -->|"Öffnet ausgewählten Store"| Store
     Core --- Runtime
     Runtime --> Context
     Context --> Core
+    Runtime --> Modes
+    Modes --> Tools
     Runtime <-->|Anbieter-Port| Provider
-    Runtime <-->|Tool-Port| Tools
+    Runtime <-->|"Tool-Port + Prüfungen bei Dispatch/Zustellung"| Tools
     Container -. "Datei- und Befehlsausführer" .-> Tools
     Runtime <-->|Store-Port| Store
     Tools -->|Direkte Aufrufe| Builtin
     Tools --> Bridge
     Bridge -->|"Begrenzte argv- oder stdin-Übergabe"| Plugins
-    App -. "privater stdio-Kindprozess + SDK" .-> Headless
-    App -. "bereichsgebundenes HTTP/SSE" .-> Server
-    Server -. "vom Host installierter Adapter<br/>standardmäßig deaktiviert" .-> Extension
-    Extension -.-> Core
+    Client -. "privater stdio-Kindprozess + SDK" .-> Headless
+    Client -. "bereichsgebundenes HTTP/SSE (Opt-in)" .-> Server
+    Client -. "peer-v2-Unix-Transportprüfung" .-> Boundary
+    Server -. "vom Host installierter Adapter<br/>standardmäßig deaktiviert" .-> Boundary
+    Boundary -. "bereichsgebundene Host-Operationen<br/>bei Dispatch/Zustellung erneut geprüft" .-> Runtime
 ```
 
 <details>
 <summary>Container-Topologie</summary>
 
-Lokale Ausführung ist der Standard. Die Pakete für macOS und Linux enthalten das
-Container-Backend für Projekte, die Docker ausdrücklich auswählen. Das Diagramm
-zeigt diesen integrierten Pfad. Eine [experimentelle Begleitkomponente](../../extensions/apps/container/README.md#local-container-backend-companion)
+Lokale Ausführung ist der Standard. Standardpakete der 0.7-Beta enthalten das
+Container-Feature nicht; explizite Quellcode-Builds können `container` weiterhin
+aktivieren, und seine unterstützte Verteilung ist zur Wiederherstellung unter
+Task 29 geplant. Das Diagramm zeigt diesen integrierten expliziten Build-Pfad.
+Eine [experimentelle Begleitkomponente](../../extensions/apps/container/README.md#local-container-backend-companion)
 erfordert einen passenden Host-Build und einen expliziten Backend-Pfad. Ist
 dieses Backend nicht verfügbar, stoppt nxa, anstatt den Befehl lokal auszuführen.
 
@@ -394,9 +477,11 @@ sequenceDiagram
     participant Runtime
     participant Provider
     participant Tool
+    participant Peer as Optionaler Peer / Erweiterung
     participant Store as Sitzungsspeicher
 
     UI->>Runtime: Aufgabe übermitteln
+    Runtime->>Runtime: Effektiven Berechtigungsmodus und Profil auflösen
     Runtime-->>UI: RunStarted
 
     loop Modell-/Tool-Zyklus innerhalb der Grenzen
@@ -409,7 +494,11 @@ sequenceDiagram
 
         opt Vollständige Runde fordert Tools an
             loop Jeder Aufruf in deklarierter Reihenfolge
-                Runtime->>Runtime: Validieren und autorisieren
+                Runtime->>Runtime: Modus, Bereich, Befugnis und Dispatch validieren
+                opt Externer Entscheidungs-Provider konfiguriert
+                    Runtime-->>Peer: Bereichsgebundene Anfrage oder Beobachtung
+                    Peer-->>Runtime: Typisierte Antwort, Ablehnung oder Verweigerung
+                end
                 opt Genehmigung erforderlich
                     Runtime-->>UI: ApprovalRequired
                     UI->>Runtime: Genauen Aufruf genehmigen
@@ -418,6 +507,7 @@ sequenceDiagram
                     Runtime->>Store: Operationsabsicht aufzeichnen
                     Store-->>Runtime: Dauerhaftigkeit bestätigt
                 end
+                Runtime->>Runtime: Befugnis bei Zustellung erneut prüfen
                 Runtime->>Tool: Bereichsgebundenen Aufruf ausführen
                 Tool-->>Runtime: Ergebnis und Effektzustand
                 Runtime->>Store: Runde und Ergebnis aufzeichnen
@@ -438,13 +528,25 @@ sequenceDiagram
 - **Füge Tools zu nxa hinzu.** Importiere ein lokales Befehlsmanifest in
   **Einstellungen → Plugins** unter Web oder Desktop. [Optionale Plugins](../../plugins/README.md)
   ergänzen Git-Review, Projektprüfungen, Dokumentationsabruf, LSP-Navigation und
-  eine Brücke für ausgewählte stdio-MCP-Tools. [Plugin-Leitfaden](../design/04-tool-plugins.md)
+  eine Brücke für ausgewählte stdio-MCP-Tools. Jeder Aufruf bleibt unter dem
+  effektiven Berechtigungsmodus und der Genehmigungsrichtlinie für den genauen
+  Aufruf. [Plugin-Leitfaden](../design/04-tool-plugins.md)
 - **Baue eine Anwendung rund um nxa.** Die [Python-, Rust- und TypeScript-SDKs](../../extensions/README.md)
-  verwenden dasselbe [Protokoll](../../extensions/protocol/). Starte einen privaten
-  Headless-Kindprozess oder verbinde dich mit einem vertrauenswürdigen Host, der
-  ausdrücklich [bereichsgebundene HTTP/SSE-Steuerung](../contracts/07-extension-control.md)
-  aktiviert. Der Host behält die Kontrolle über Anmeldedaten, Berechtigungen und
-  Genehmigungen.
+  verwenden das gemeinsame [Protokoll](../../extensions/protocol/) für private
+  Headless-Kindprozess-Sitzungen und optionale
+  [bereichsgebundene HTTP/SSE-Steuerung](../contracts/07-extension-control.md).
+  Ein vertrauenswürdiger Host wendet bereichsgebundene Grants, Beobachtungen,
+  Callbacks und Quittungen an; er behält den Bearer des Bedieners, Anmeldedaten,
+  Berechtigungen und den menschlichen Genehmigungskanal. Task 26 ergänzt den
+  Peer-v2-Verhandlungsvertrag
+  ([Vertrag](../contracts/08-peer-negotiation.md),
+  [Schema](../../extensions/protocol/peer-v2.schema.json)) und eine experimentelle
+  Unix-Transportprüfung (`nxa headless --peer-stdio` / `nxa server --peer-runtime`),
+  die vom minimalen prozessexternen
+  [Referenz-Host](../../extensions/reference-host/README.md) ausgeführt wird. Er ist
+  ein Test-Host, nicht der Task-27-Produktions-Host. Der Kern sieht authentifizierte
+  bereichsgebundene Peers, keine Erweiterungsregistrierung, und stellt niemals eine
+  uneingeschränkte private Pipe bereit.
 - **Probiere eine eigenständige App aus.** [Goal](../../extensions/apps/goal/README.md)
   bittet ein Modell, Tests auszuwählen, und prüft, ob die Auswahl deine Labels
   abdeckt. Die Tests werden nicht ausgeführt. Installiere das experimentelle
@@ -452,22 +554,48 @@ sequenceDiagram
   unabhängig von nxa oder rolle es zurück. Es erfordert Node.js 22.18.0 oder
   neuer unter macOS oder Linux.
 
+Die Erweiterungskontrolle auf Anwendungsebene bleibt experimentell und optional.
+Standardpakete der `0.7`-Beta enthalten Container nicht und liefern keinen
+Produktions-Extension-Host; [Task 27](../tasks/27-external-extension-host-and-ecosystem.md)
+liefert den Produktions-Host und die Pakete, und
+[Task 29](../tasks/29-external-feature-parity.md) stellt die externalisierten
+First-Party-Funktionen wieder her.
+
 ## Sicherheit und Vertrauen
 
 Der Server bindet an Loopback. Konfigurierte Anbieter und echte Tools erfordern
-eine Authentifizierung. Lokale Befehle erfordern eine Betriebssystem-Sandbox.
-Mit `--strict-tools` bestätigst du Änderungen und Befehle. Tool-Netzwerkzugriff
-ist standardmäßig aktiviert und kann unabhängig vom Anbieterzugriff deaktiviert
-werden. Ein Abbruch macht Änderungen nicht rückgängig. Die Container-Ausführung
-ist experimentell. [Sicherheit](../../SECURITY.md) ·
-[Sicherheitsdesign](../design/06-security.md)
+eine Authentifizierung. Lokale Befehle folgen dem ausgewählten
+Berechtigungsmodus: Development verwendet die obligatorische OS-Sandbox
+(`sandbox-exec` unter macOS, `bwrap` unter Linux) und fragt vor Dateizugriffen
+außerhalb des Bereichs; Strict ergänzt eine Bestätigung pro Aufruf für Mutationen
+und Befehle; Unrestricted ist native Ausführung nur für den Bediener in
+Umgebungen, in denen eine externe VM die Isolierung übernimmt. Fehlende
+Sandbox-Unterstützung oder ein nicht verfügbarer Modus schlägt fail-closed fehl
+und stuft einen eingeschränkten Modus niemals auf Unrestricted herab.
+Tool-Netzwerkzugriff ist standardmäßig aktiviert und kann unabhängig vom
+Anbieterzugriff deaktiviert werden. Ein Abbruch macht Änderungen nicht rückgängig.
+Externe Peers und Erweiterungen sind authentifiziert, bereichsgebunden und
+optional; sie erhalten niemals den Bearer des Bedieners, den Genehmigungskanal
+oder eine uneingeschränkte private Pipe. Standardpakete der `0.7`-Beta enthalten
+Container nicht; explizite Container-Builds bleiben experimentell.
+[Sicherheit](../../SECURITY.md) · [Sicherheitsdesign](../design/06-security.md)
 
 ## Projektstatus
 
-**v0.6.1-beta.** Die Serie `0.6.x` konzentriert sich auf
-Fehlerbehebungen und Kompatibilität. Die Erweiterungskontrolle auf
-Anwendungsebene bleibt experimentell und optional. Siehe die [Versionshinweise](../releases/v0.6.0-beta.md),
-die [Plattformprüfungen und das Release-Protokoll](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+**0.7.0-beta.0.** Die Linie `0.7` bleibt Beta/Vorabversion; Task 26 plant keine
+stabile Version `0.7.0`. Task 26 hat 26A–26L abgeschlossen; 26M (Einfrieren,
+finales Packaging und Beta-Veröffentlichung) ist weiterhin in Arbeit. Die Linie
+friert das lokale Berechtigungsmodell (Strict, Development und vom Bediener
+ausgewähltes Unrestricted), die Kern-/Erweiterungsgrenze und den Peer-v2-Vertrag
+mit einem Referenz-Host sowie die 0.7-Beta-Paketmatrix ein (macOS-Full-DMG plus
+minimale/server+web+tui-Pakete mit Homebrew-Formeln unter `immane/tap`,
+Linux-minimal/server+web+tui-`.tar.gz`, Windows-minimal-`.tar.gz` plus Full-Portable-ZIP
+und unveränderte i686-WebVM; Container bis Task 29 aus den Standardpaketen
+ausgelassen). Die Erweiterungskontrolle auf Anwendungsebene bleibt experimentell
+und optional; Produktions-Host und First-Party-Pakete gehören zu Tasks 27+. Siehe
+[Task-26-Status](../tasks/26-final-core-boundary-and-freeze.md),
+[Voraussetzungen und lokale Verifikation](../tasks/evidence/26m-prerequisites.md),
+[Versionshinweise zur neuesten veröffentlichten Version](../releases/v0.6.1-beta.md)
 und den [Leitfaden für Mitwirkende](../../CONTRIBUTING.md).
 
 ### Tests und Belege

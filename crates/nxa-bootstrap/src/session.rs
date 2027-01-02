@@ -35,6 +35,8 @@ pub enum ToolsMode {
     },
     /// Development file/exec tools with session-scoped external grants.
     Development { root: std::path::PathBuf },
+    #[cfg(unix)]
+    Unrestricted { root: std::path::PathBuf },
     /// Explicitly selected container tools bound to this workspace and the
     /// operator-supplied immutable images. Available only with the `container`
     /// feature; this mode remains distinct from local `Development` tools.
@@ -205,6 +207,25 @@ impl SessionAssembly {
             nxa_container::ContainerAllocation,
         )>,
     ) -> Result<Self, SessionBuildError> {
+        Self::prepare_with_launch_options(
+            request,
+            #[cfg(unix)]
+            None,
+            #[cfg(all(unix, feature = "container"))]
+            managed,
+        )
+    }
+
+    /// Exclude the server's bearer variable from native children without
+    /// changing the process environment or forwarding the credential itself.
+    pub fn prepare_with_launch_options(
+        request: SessionToolsRequest<'_>,
+        #[cfg(unix)] auth_token_env: Option<&str>,
+        #[cfg(all(unix, feature = "container"))] managed: Option<(
+            &nxa_container::ContainerManager,
+            nxa_container::ContainerAllocation,
+        )>,
+    ) -> Result<Self, SessionBuildError> {
         match request.mode {
             ToolsMode::Disabled => {
                 if request.project_root.is_some() {
@@ -214,6 +235,38 @@ impl SessionAssembly {
                     policy: Policy::m0_test(),
                     tools: Vec::new(),
                     workspace: None,
+                })
+            }
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { root } => {
+                if !request.settings.network_access
+                    || request.settings.permission_mode
+                        != Some(nxa_config::PermissionMode::Unrestricted)
+                    || !cfg!(any(target_os = "macos", target_os = "linux"))
+                {
+                    return Err(invalid(
+                        "native execution requires explicit operator settings",
+                    ));
+                }
+                let root = request.project_root.unwrap_or(root);
+                let policy =
+                    Policy::unrestricted(root).map_err(|_| invalid("invalid native workspace"))?;
+                let mut tools = nxa_tools::unrestricted_file_tools_with_ownership(
+                    root,
+                    request.settings,
+                    request.mutation_ownership.cloned(),
+                )
+                .map_err(|_| internal("native file tools are unavailable"))?;
+                let mut executor = nxa_tools::NativeExecutor::new(root)
+                    .map_err(|_| internal("native executor unavailable"))?;
+                if let Some(name) = auth_token_env {
+                    executor = executor.without_env(name);
+                }
+                tools.push(ToolRegistration::process(std::sync::Arc::new(executor)));
+                Ok(Self {
+                    policy,
+                    tools,
+                    workspace: Some(root.to_path_buf()),
                 })
             }
             #[cfg(unix)]

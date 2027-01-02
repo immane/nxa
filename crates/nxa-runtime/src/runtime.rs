@@ -61,11 +61,16 @@ use crate::policy::Policy;
 use crate::transport::EventStreams;
 mod archive;
 mod context_compaction;
+mod contributions;
+pub use contributions::{ContextFrame, ContextSource};
+mod lifecycle;
 #[cfg(test)]
 use crate::transport::{CONTROL_CAPACITY, DATA_CAPACITY};
 use context_compaction::PendingCompaction;
 #[cfg(test)]
 use context_compaction::prepare_context_request;
+pub use lifecycle::{HookFuture, HookReport, HookReview, RunHook};
+use nxa_core::hooks::HookPoint;
 
 // Observation time for cooperative cleanup, not additional execution authority.
 const TOOL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
@@ -126,6 +131,86 @@ pub struct RuntimeConfig {
 pub struct Runtime {
     shared: Arc<Shared>,
     provider_override: Option<Arc<dyn ProviderPort + Send + Sync>>,
+    observer: Option<EventObserver>,
+    decision_provider: Option<Arc<dyn DecisionProvider>>,
+    hooks: Arc<[RunHook]>,
+    hook_reports: Option<std::sync::mpsc::SyncSender<HookReport>>,
+    task_hooks: Arc<[RunHook]>,
+    context_source: Option<Arc<dyn ContextSource>>,
+    constraints: Option<Arc<RunConstraints>>,
+    authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// Immutable ceiling attached by the host at admission. It can only narrow
+/// the runtime's validated registrations and policy.
+#[derive(Clone)]
+pub struct RunConstraints {
+    pub read_only: bool,
+    pub delegate: bool,
+    pub tools: std::collections::BTreeSet<String>,
+}
+
+impl RunConstraints {
+    fn permits(&self, name: &str) -> bool {
+        self.tools.contains(name) && (self.delegate || !name.starts_with("delegate_"))
+    }
+}
+
+type EventObserver = Arc<dyn Fn(&RunEvent) + Send + Sync>;
+
+/// A trusted broker, never the peer itself. It must authorize both parties,
+/// refuse human-only calls and disclose only the bounded decision projection.
+/// Dropping a pending future cancels the request. `None` is a final denial.
+pub trait DecisionProvider: Send + Sync {
+    fn request(
+        &self,
+        session: &SessionId,
+        binding: &ApprovalBinding,
+        access: ToolAccess,
+        deadline: StdInstant,
+    ) -> DecisionFuture;
+
+    /// Audited providers keep the permit live across required start delivery.
+    /// A single-phase provider can only check before announcing a start.
+    fn request_for_dispatch(
+        &self,
+        session: &SessionId,
+        binding: &ApprovalBinding,
+        access: ToolAccess,
+        deadline: StdInstant,
+    ) -> DecisionFuture<DispatchCheck> {
+        let reply = self.request(session, binding, access, deadline);
+        Box::pin(async move {
+            let check = reply.await?;
+            let check: DispatchCheck =
+                Box::new(move || if check() { Some(Box::new(|| {})) } else { None });
+            Some(check)
+        })
+    }
+}
+
+/// Recheck and consume once at the dispatch boundary, without I/O or reentry.
+pub type DispatchPermit = Box<dyn FnOnce() -> bool + Send>;
+/// Check the binding before announcing a start. Only consume the resulting
+/// permit after delivery and the final authority checks. Dropping it denies.
+pub type DispatchCheck = Box<dyn FnOnce() -> Option<DispatchCommit> + Send>;
+pub type DispatchCommit = Box<dyn FnOnce() + Send>;
+pub type DecisionFuture<T = DispatchPermit> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send>>;
+
+/// Adapt a staged decision for callers that check and consume in one step.
+pub fn immediate_decision(reply: DecisionFuture<DispatchCheck>) -> DecisionFuture {
+    Box::pin(async move {
+        let check = reply.await?;
+        let permit: DispatchPermit = Box::new(move || {
+            let Some(consume) = check() else {
+                return false;
+            };
+            consume();
+            true
+        });
+        Some(permit)
+    })
 }
 
 /// Non-owning reference for host tools registered inside the same runtime.
@@ -137,6 +222,14 @@ impl WeakRuntime {
         self.0.upgrade().map(|shared| Runtime {
             shared,
             provider_override: None,
+            observer: None,
+            decision_provider: None,
+            hooks: Arc::default(),
+            hook_reports: None,
+            task_hooks: Arc::default(),
+            context_source: None,
+            constraints: None,
+            authority: None,
         })
     }
 }
@@ -191,6 +284,14 @@ struct SideQuestionGuard(Arc<Shared>);
 impl Drop for SideQuestionGuard {
     fn drop(&mut self) {
         self.0.side_question_active.store(false, Ordering::Release);
+    }
+}
+
+struct SideQuestionCancel(CancellationToken);
+
+impl Drop for SideQuestionCancel {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 
@@ -305,6 +406,26 @@ impl SessionStoreHandle {
             .map_err(|_| runtime_error(ErrorCategory::Internal, "session store is unavailable"))?
             .delete_session(session)
     }
+
+    /// Host must hold the source session's admission guard until publication.
+    /// The store lock serializes the revision comparison and fresh branch.
+    pub fn fork_before(
+        &self,
+        source: &SessionId,
+        destination: &SessionId,
+        request: &nxa_session::rewind::RewindRequest,
+    ) -> Result<nxa_session::rewind::EditablePrompt, AgentError> {
+        let mut store = self.0.lock().map_err(|_| {
+            runtime_error(
+                ErrorCategory::StorageFailure,
+                "session store is unavailable",
+            )
+        })?;
+        store.prepare_restore(source)?;
+        let result = nxa_session::rewind::fork_before(store.as_mut(), source, destination, request);
+        store.finish_restore(source, false);
+        result
+    }
 }
 
 struct RegisteredTool {
@@ -378,6 +499,7 @@ struct QuarantineMeta {
 
 struct PendingApproval {
     binding: ApprovalBinding,
+    run_tool: bool,
     directory: Option<std::path::PathBuf>,
 }
 
@@ -444,6 +566,14 @@ const CONTROL_OUTBOX_TERMINAL_RESERVE_BYTES: usize = 65_536;
 const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 
 struct ActiveRun {
+    task_hooks: Arc<[RunHook]>,
+    task_reports: Option<std::sync::mpsc::SyncSender<HookReport>>,
+    model_hooks_present: bool,
+    authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    constraints: Option<Arc<RunConstraints>>,
+    observer: Option<EventObserver>,
+    hook_budget: nxa_core::hooks::ContinuationBudget,
+    hook_turns: u8,
     run_instructions: Option<ModelInstructions>,
     context_management: nxa_core::ContextManagementSettings,
     /// Frozen settings for a separately routed summary model. `None` follows
@@ -519,6 +649,7 @@ struct ActiveRun {
     last_usage: Option<Usage>,
     published_usage: Option<Usage>,
     force_terminal: Option<RunOutcome>,
+    authority_withdrawn: bool,
     terminal: Option<RunOutcome>,
     terminal_error: Option<AgentError>,
     persistence_error: Option<AgentError>,
@@ -1057,6 +1188,14 @@ impl Runtime {
         let runtime = Self {
             shared,
             provider_override: None,
+            observer: None,
+            decision_provider: None,
+            hooks: Arc::default(),
+            hook_reports: None,
+            task_hooks: Arc::default(),
+            context_source: None,
+            constraints: None,
+            authority: None,
         };
         runtime.log_initial_context_budget();
         Ok((
@@ -1423,6 +1562,19 @@ impl Runtime {
         item: ModelContextItem,
         run_instructions: Option<ModelInstructions>,
     ) -> CommandResponse {
+        let read_only = read_only || self.constraints.as_ref().is_some_and(|c| c.read_only);
+        let allow_helper_edits = allow_helper_edits
+            && !read_only
+            && self.constraints.as_ref().is_none_or(|c| c.delegate);
+        if !self.authorized() || (self.authority.is_some() && self.shared.policy.is_unrestricted())
+        {
+            return CommandResponse::new(request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::PermissionDenied,
+                    "execution domain cannot enforce the caller's authority",
+                ),
+            );
+        }
         if self.shared.store_uncertain.load(Ordering::SeqCst) {
             return CommandResponse::new(request, CommandReply::Rejected, None)
                 .with_error(runtime_error(
@@ -1438,6 +1590,9 @@ impl Runtime {
             return CommandResponse::new(request, CommandReply::Rejected, None);
         };
         let mut state = self.shared.state.lock().await;
+        if !self.authorized() {
+            return CommandResponse::new(request, CommandReply::Rejected, None);
+        }
         if let Some(active) = state.active.as_ref() {
             return CommandResponse::new(request, CommandReply::Busy, Some(active.run.clone()));
         }
@@ -1521,6 +1676,19 @@ impl Runtime {
         let summary_max_output_tokens = self.provider().summary_max_output_tokens_for_run(&run);
         let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
+            task_hooks: self.task_hooks.clone(),
+            task_reports: self.hook_reports.clone(),
+            model_hooks_present: self.hooks.iter().any(|hook| {
+                matches!(
+                    hook.registration.point(),
+                    HookPoint::BeforeModelRequest | HookPoint::AfterModelResponse
+                )
+            }),
+            authority: self.authority.clone(),
+            constraints: self.constraints.clone(),
+            observer: self.observer.clone(),
+            hook_budget: Default::default(),
+            hook_turns: 0,
             run_instructions,
             context_management,
             summary_context_management,
@@ -1584,6 +1752,7 @@ impl Runtime {
             last_usage: None,
             published_usage: None,
             force_terminal: None,
+            authority_withdrawn: false,
             terminal: None,
             terminal_error: None,
             persistence_error: None,
@@ -1656,16 +1825,46 @@ impl Runtime {
         // The supervisor owns the driver's join handle so a panic or an
         // abrupt return still finalizes the slot exactly once.
         tokio::spawn(async move {
-            let inner = {
+            let mut inner = {
                 let driver = driver.clone();
                 let run = run_for_task.clone();
                 tokio::spawn(async move { driver.drive(run, discovery).await })
             };
-            if let Err(join) = inner.await {
+            let joined = if driver.authority.is_some() {
+                loop {
+                    tokio::select! {
+                        result = &mut inner => break result,
+                        () = tokio::time::sleep(Duration::from_millis(100)) => {
+                            if !driver.authorized() {
+                                driver.withdraw_authority(&run_for_task).await;
+                                break inner.await;
+                            }
+                        }
+                    }
+                }
+            } else {
+                inner.await
+            };
+            if let Err(join) = joined {
                 driver.on_driver_failure(&run_for_task, join).await;
             }
         });
         CommandResponse::new(request, CommandReply::Accepted, Some(run))
+    }
+
+    // Signal the same workers as cancellation without impersonating an
+    // operator cancel. Explicit cancellation still wins terminal arbitration.
+    async fn withdraw_authority(&self, run: &RunId) {
+        let mut state = self.shared.state.lock().await;
+        if let Some(active) = state.active.as_mut().filter(|a| &a.run == run) {
+            if active.terminal.is_none() {
+                active.terminal = Some(RunOutcome::Refused);
+                active.authority_withdrawn = true;
+            }
+            active.token.cancel();
+            active.explorations.cancel_all();
+            active.wake.notify_one();
+        }
     }
 
     /// Stops future dispatch and signals active work. Idempotent: repeats
@@ -1764,11 +1963,19 @@ impl Runtime {
         if active.run != run {
             return self.stale_or_finalized(&state, &request, &run);
         }
+        if active.cancelled
+            || active.token.is_cancelled()
+            || active.terminal.is_some()
+            || StdInstant::now() >= active.deadline
+        {
+            return CommandResponse::new(request, CommandReply::StaleOrUnknownTarget, Some(run));
+        }
         let now = active.started.elapsed();
         let Some(pending) = active.pending.get(&approval) else {
             return CommandResponse::new(request, CommandReply::StaleOrUnknownTarget, Some(run));
         };
-        if pending.binding.run() != &run
+        if active.authority.as_ref().is_some_and(|live| !live())
+            || pending.binding.run() != &run
             || pending.binding.call() != &call
             || pending.binding.is_expired(now)
             || self.shared.tools[pending.binding.tool().name()]
@@ -1784,7 +1991,8 @@ impl Runtime {
                 | ApprovalDecision::RunTool
                 | ApprovalDecision::SessionTool
         ) {
-            if active.cancelled
+            if active.authority.is_some()
+                || active.cancelled
                 || active.token.is_cancelled()
                 || active.read_only
                 || StdInstant::now() >= active.deadline
@@ -1828,7 +2036,7 @@ impl Runtime {
             ApprovalDecision::RunTool | ApprovalDecision::SessionTool
         ) {
             let tool = pending.binding.tool();
-            if !self.shared.tools[tool.name()].port.allows_run_approval() {
+            if !pending.run_tool || !self.shared.tools[tool.name()].port.allows_run_approval() {
                 return CommandResponse::new(request, CommandReply::Rejected, Some(run));
             }
             let scope = pending.binding.scope().clone();
@@ -1980,13 +2188,67 @@ impl Runtime {
         Ok(Self {
             shared: self.shared.clone(),
             provider_override: Some(provider),
+            observer: self.observer.clone(),
+            decision_provider: self.decision_provider.clone(),
+            hooks: self.hooks.clone(),
+            hook_reports: self.hook_reports.clone(),
+            task_hooks: self.task_hooks.clone(),
+            context_source: self.context_source.clone(),
+            constraints: self.constraints.clone(),
+            authority: self.authority.clone(),
         })
+    }
+
+    /// Attach a trusted, synchronous projection sink to submissions through
+    /// this handle only. Called in sequence under the run lock: no I/O, waits
+    /// for clients, runtime reentry or forwarding unprojected data to peers.
+    #[must_use]
+    pub fn with_event_observer(
+        mut self,
+        observer: impl Fn(&RunEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
     }
 
     fn provider(&self) -> &Arc<dyn ProviderPort + Send + Sync> {
         self.provider_override
             .as_ref()
             .unwrap_or(&self.shared.provider)
+    }
+
+    /// Operator-only selection for new submissions through this handle.
+    /// Delegated calls never fall back to manual or cached approvals.
+    #[must_use]
+    pub fn with_decision_provider(mut self, provider: Arc<dyn DecisionProvider>) -> Self {
+        self.decision_provider = Some(provider);
+        self
+    }
+
+    #[must_use]
+    pub fn constrained(mut self, mut ceiling: RunConstraints) -> Self {
+        if let Some(previous) = &self.constraints {
+            ceiling.read_only |= previous.read_only;
+            ceiling.delegate &= previous.delegate;
+            ceiling.tools.retain(|name| previous.tools.contains(name));
+        }
+        self.constraints = Some(Arc::new(ceiling));
+        self
+    }
+
+    /// A scoped initiator never borrows operator approvals. The host must
+    /// provide a bounded live grant check, not a cached admission result.
+    #[must_use]
+    pub fn with_authority(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let previous = self.authority.take();
+        self.authority = Some(Arc::new(move || {
+            previous.as_ref().is_none_or(|live| live()) && check()
+        }));
+        self
+    }
+
+    fn authorized(&self) -> bool {
+        self.authority.as_ref().is_none_or(|check| check())
     }
 
     /// Install the opted-in variant of an existing delegate_start schema.
@@ -2184,16 +2446,30 @@ impl Runtime {
                 "exploration deadline already elapsed",
             ));
         }
-        let parent_deadline = state
+        let (parent_deadline, parent_authority, task_hooks, task_reports) = state
             .active
             .as_ref()
             .filter(|active| {
                 &active.run == parent
                     && active.terminal.is_none()
                     && !active.token.is_cancelled()
+                    && active.constraints.as_ref().is_none_or(|c| {
+                        c.delegate
+                            && tools
+                                .iter()
+                                .all(|tool| c.permits(tool.port().describe().id().name()))
+                            && (edit.is_none() || c.permits("host_patch"))
+                    })
                     && edit_allowed(active)
             })
-            .map(|active| active.deadline)
+            .map(|active| {
+                (
+                    active.deadline,
+                    active.authority.clone(),
+                    active.task_hooks.clone(),
+                    active.task_reports.clone(),
+                )
+            })
             .ok_or_else(|| {
                 runtime_error(
                     ErrorCategory::InvalidInput,
@@ -2218,7 +2494,7 @@ impl Runtime {
         if let Some(edit) = &edit {
             tools.push(ToolRegistration::mutation(edit.patch.port().clone()));
         }
-        let (child, streams) = Self::try_new_with_instructions(
+        let (mut child, streams) = Self::try_new_with_instructions(
             RuntimeConfig {
                 limits,
                 policy: if writable { Policy::helper_edit() } else { Policy::m0_test() },
@@ -2243,11 +2519,16 @@ impl Runtime {
                 },
             )?,
         )?;
+        child.authority = parent_authority;
+        // Helper admission can use a weak handle without the submitting
+        // handle's registry. Only the frozen parent may select task gates.
+        child.hooks = task_hooks;
+        child.hook_reports = task_reports;
         let child_session = SessionId::new(format!("explore-{:x}", child.shared.incarnation))
             .expect("generated exploration session ID");
         let command = SubmitCommand::new(job_id.clone(), child_session, brief, "explore")?
             .with_read_only(!writable);
-        let job = Job::with_authority(authority);
+        let job = Job::bound(authority, child.authority.clone());
         let mut state = self.shared.state.lock().await;
         let active = state
             .active
@@ -2256,6 +2537,7 @@ impl Runtime {
                 &active.run == parent
                     && active.terminal.is_none()
                     && !active.token.is_cancelled()
+                    && child.authorized()
                     && edit_allowed(active)
             })
             .ok_or_else(|| {
@@ -2268,6 +2550,17 @@ impl Runtime {
             return Err(runtime_error(
                 ErrorCategory::InvalidInput,
                 "exploration id already exists",
+            ));
+        }
+        // A scoped host may launch directly, outside the model tool loop.
+        // Charge retained jobs under the parent lock, including completed
+        // ones, so concurrent requests and collection cannot reset the bound.
+        if (active.constraints.is_some() || active.authority.is_some())
+            && active.explorations.admitted() >= limits.max_tool_calls_per_run as usize
+        {
+            return Err(runtime_error(
+                ErrorCategory::ResourceLimit,
+                "child budget exhausted",
             ));
         }
         let admit_time = StdInstant::now();
@@ -2380,6 +2673,15 @@ impl Runtime {
         }
     }
 
+    /// Stop exactly one live child without consuming a completed result.
+    /// A successful request does not imply worker termination or rollback.
+    pub fn stop_exploration(&self, parent: &RunId, job: &RequestId) -> bool {
+        self.shared
+            .exploration_workers
+            .get(parent, job)
+            .is_some_and(|job| job.stop_pending())
+    }
+
     /// Reads a bounded presentation snapshot without claiming the child result.
     pub async fn exploration_preview(
         &self,
@@ -2453,6 +2755,7 @@ impl Runtime {
             || active.token.is_cancelled()
             || StdInstant::now() >= active.deadline
             || active.steering.len() >= 16
+            || active.authority.as_ref().is_some_and(|live| !live())
         {
             return None;
         }
@@ -2475,6 +2778,26 @@ impl Runtime {
             return Err(runtime_error(
                 ErrorCategory::InvalidInput,
                 "side question is invalid",
+            ));
+        }
+        if !self.authorized() || (self.authority.is_some() && self.shared.policy.is_unrestricted())
+        {
+            return Err(runtime_error(
+                ErrorCategory::PermissionDenied,
+                "execution domain cannot enforce the caller's authority",
+            ));
+        }
+        // A side question bypasses the run loop, so it cannot satisfy
+        // required model gates. Refuse instead of silently skipping them.
+        if self.hooks.iter().any(|hook| {
+            matches!(
+                hook.registration.point(),
+                HookPoint::BeforeModelRequest | HookPoint::AfterModelResponse
+            )
+        }) {
+            return Err(runtime_error(
+                ErrorCategory::UnsupportedCapability,
+                "side questions cannot satisfy model gates",
             ));
         }
         if self
@@ -2541,18 +2864,34 @@ impl Runtime {
             .with_max_output_tokens(768)?;
         let timeout = Duration::from_secs(30);
         let token = CancellationToken::new();
+        let _cancel_on_drop = SideQuestionCancel(token.clone());
         let provider_context = ProviderContext::new(timeout, false, None)
             .with_control(token.clone(), StdInstant::now() + timeout);
         let provider = Arc::clone(self.provider());
         let mut limits = self.shared.limits;
         limits.max_tool_output_bytes = limits.max_tool_output_bytes.min(OUTPUT_BYTES);
-        let worker = tokio::task::spawn_blocking(move || {
+        let authority = self.authority.clone();
+        let worker_authority = authority.clone();
+        let mut worker = tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            if worker_authority.as_ref().is_some_and(|check| !check()) {
+                return Err(runtime_error(
+                    ErrorCategory::PermissionDenied,
+                    "side question authority withdrawn",
+                ));
+            }
+            provider_context.check_active()?;
             let events = provider.stream(&request, &provider_context);
             provider_context.check_active()?;
             crate::protocol::validate_batch(&events, &limits)?;
             let mut answer = String::new();
             for event in events {
+                if worker_authority.as_ref().is_some_and(|check| !check()) {
+                    return Err(runtime_error(
+                        ErrorCategory::PermissionDenied,
+                        "side question authority withdrawn",
+                    ));
+                }
                 match event {
                     ProviderEvent::TextDelta { text, .. } => answer.push_str(&text),
                     ProviderEvent::TurnFinished(done)
@@ -2570,19 +2909,41 @@ impl Runtime {
                 "side question did not produce a text answer",
             ))
         });
-        match tokio::time::timeout(timeout, worker).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(runtime_error(
+        let deadline = tokio::time::Instant::now() + timeout;
+        let outcome = loop {
+            if authority.as_ref().is_some_and(|check| !check()) {
+                token.cancel();
+                return Err(runtime_error(
+                    ErrorCategory::PermissionDenied,
+                    "side question authority withdrawn",
+                ));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                token.cancel();
+                return Err(runtime_error(
+                    ErrorCategory::Timeout,
+                    "side question timed out",
+                ));
+            }
+            let check_at = (now + APPROVAL_REVOCATION_CHECK).min(deadline);
+            tokio::select! {
+                result = &mut worker => break result,
+                () = tokio::time::sleep_until(check_at) => {}
+            }
+        };
+        if authority.as_ref().is_some_and(|check| !check()) {
+            return Err(runtime_error(
+                ErrorCategory::PermissionDenied,
+                "side question authority withdrawn",
+            ));
+        }
+        match outcome {
+            Ok(result) => result,
+            Err(_) => Err(runtime_error(
                 ErrorCategory::Internal,
                 "side question worker failed",
             )),
-            Err(_) => {
-                token.cancel();
-                Err(runtime_error(
-                    ErrorCategory::Timeout,
-                    "side question timed out",
-                ))
-            }
         }
     }
 
@@ -2654,6 +3015,16 @@ impl Runtime {
                 _ => return,
             }
         };
+        // The input may already be durable. Publish the accepted run's start
+        // before settling its withdrawal so the terminal lifecycle sequence
+        // remains authoritative; a closed observer cannot change the outcome.
+        if !self.authorized() {
+            let _ = self
+                .publish_control(&run, EventPayload::RunStarted { request })
+                .await;
+            self.finish_run(&run, RunOutcome::Refused, None).await;
+            return;
+        }
         if self
             .publish_control(&run, EventPayload::RunStarted { request })
             .await
@@ -2661,6 +3032,13 @@ impl Runtime {
         {
             self.finish_run(&run, RunOutcome::Cancelled, None).await;
             return;
+        }
+        for point in [HookPoint::BeforeTask, HookPoint::BeforeRun] {
+            if let Err(terminal) = self.gate(&run, point, None).await {
+                self.finish_run(&run, terminal.outcome, terminal.error)
+                    .await;
+                return;
+            }
         }
         // Reserve the allocation before any port can change its access mode.
         let _container_lease;
@@ -2672,21 +3050,32 @@ impl Runtime {
                 .map(|tool| Arc::clone(&tool.port))
                 .collect();
             // Retain the active run until preparation settles, even if cancelled.
+            let driver = self.clone();
             let prepared = tokio::task::spawn_blocking(move || {
                 let mut lease = None;
                 for port in &ports {
+                    if !driver.authorized() {
+                        return Err("container authority withdrawn");
+                    }
                     lease = port.acquire_mode_lease(read_only)?;
                     if lease.is_some() {
                         break;
                     }
                 }
-                ports
-                    .iter()
-                    .try_for_each(|port| port.prepare_run_mode(read_only))?;
+                for port in &ports {
+                    if !driver.authorized() {
+                        return Err("container authority withdrawn");
+                    }
+                    port.prepare_run_mode(read_only)?;
+                }
                 Ok(lease)
             })
             .await
             .unwrap_or(Err("container preparation worker failed"));
+            if !self.authorized() {
+                self.finish_run(&run, RunOutcome::Refused, None).await;
+                return;
+            }
             _container_lease = match prepared {
                 Ok(lease) => lease,
                 Err(message) => {
@@ -2785,6 +3174,7 @@ impl Runtime {
     }
 
     async fn on_preparing(&self, run: &RunId) -> Result<RunState, Terminal> {
+        self.gate(run, HookPoint::BeforeTurn, None).await?;
         let state = self.shared.state.lock().await;
         let Some(active) = state.active.as_ref() else {
             return Err(Terminal::cancelled());
@@ -2815,6 +3205,10 @@ impl Runtime {
     }
 
     async fn on_calling_model(&self, run: &RunId) -> Result<RunState, Terminal> {
+        self.gate(run, HookPoint::BeforeContextAssembly, None)
+            .await?;
+        self.gate(run, HookPoint::BeforeContextCompaction, None)
+            .await?;
         context_compaction::drive_background_summary(self, run).await?;
         let map_phase = {
             let state = self.shared.state.lock().await;
@@ -3063,6 +3457,10 @@ impl Runtime {
                     "run duration exhausted while awaiting provider",
                 ));
             }
+            self.gate(run, HookPoint::BeforeModelRequest, None).await?;
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
             let provider = self.provider().clone();
             let incremental = if summary_call {
                 !provider.supports_native_compaction()
@@ -3079,11 +3477,61 @@ impl Runtime {
             let producer_bytes = stream_bytes.clone();
             let executor = tokio::runtime::Handle::current();
             let worker_context = context.clone();
-            let worker_request = request.clone();
+            let mut worker_request = request.clone();
+            // The blocking pool may queue work. Select optional data only
+            // once the worker owns the attempt, after any queue delay.
+            let source = self
+                .context_source
+                .clone()
+                .filter(|_| !summary_call && request.continuation().is_none())
+                .map(|source| (self.shared.clone(), source));
+            // Started describes the prepared request. The worker selects fresh
+            // contributions per attempt, so usage must use its actual input.
+            let projected_raw = source.as_ref().map(|_| Arc::new(AtomicU64::new(0)));
+            let worker_raw = projected_raw.clone();
+            let authority = self.authority.clone();
             let mut handle = tokio::task::spawn_blocking(move || {
+                if let (Some((shared, source)), Some(worker_raw)) = (source, worker_raw) {
+                    let state = shared.state.blocking_lock();
+                    let Some(active) = state.active.as_ref().filter(|a| {
+                        &a.run == worker_request.run() && !a.cancelled && a.terminal.is_none()
+                    }) else {
+                        return vec![ProviderEvent::Failed(runtime_error(
+                            ErrorCategory::Cancelled,
+                            "model attempt is no longer active",
+                        ))];
+                    };
+                    let session = active.session.clone();
+                    let estimator = active.token_estimator;
+                    drop(state);
+                    if authority.as_ref().is_some_and(|check| !check()) {
+                        return vec![ProviderEvent::Failed(runtime_error(
+                            ErrorCategory::PermissionDenied,
+                            "model authority withdrawn",
+                        ))];
+                    }
+                    worker_request = contributions::project(
+                        &session,
+                        estimator,
+                        worker_request,
+                        source.as_ref(),
+                    );
+                    worker_raw.store(estimator.raw_estimate(&worker_request), Ordering::Relaxed);
+                }
+                if let Err(error) = worker_context.check_active() {
+                    return vec![ProviderEvent::Failed(error)];
+                }
+                if authority.as_ref().is_some_and(|check| !check()) {
+                    return vec![ProviderEvent::Failed(runtime_error(
+                        ErrorCategory::PermissionDenied,
+                        "model authority withdrawn",
+                    ))];
+                }
                 if incremental {
                     let sink = |event: ProviderEvent| {
-                        if worker_context.check_active().is_err() {
+                        if worker_context.check_active().is_err()
+                            || authority.as_ref().is_some_and(|check| !check())
+                        {
                             return;
                         }
                         if !matches!(
@@ -3122,13 +3570,12 @@ impl Runtime {
                         provider.stream_with_sink(&worker_request, &worker_context, &sink)
                     }
                 } else if summary_call {
-                    if let Some(events) =
-                        provider.native_compaction(&worker_request, &worker_context)
-                    {
-                        events
-                    } else {
-                        provider.stream_summary(&worker_request, &worker_context)
-                    }
+                    context_compaction::dispatch_summary(
+                        provider.as_ref(),
+                        &worker_request,
+                        &worker_context,
+                        || authority.as_ref().is_none_or(|check| check()),
+                    )
                 } else {
                     provider.stream(&worker_request, &worker_context)
                 }
@@ -3184,18 +3631,36 @@ impl Runtime {
                         ..
                     } = &started_payload
                     {
+                        let projected = projected_raw
+                            .as_ref()
+                            .map(|raw| raw.load(Ordering::Relaxed))
+                            .filter(|raw| *raw != 0);
+                        if let Some(raw) = projected {
+                            let mut state = self.shared.state.lock().await;
+                            let Some(active) =
+                                state.active.as_mut().filter(|active| &active.run == run)
+                            else {
+                                return Err(Terminal::cancelled());
+                            };
+                            active.input_estimate = raw;
+                        }
                         context_compaction::record_provider_usage_telemetry(
                             &self.shared,
                             run,
                             started_turn,
                             *purpose,
-                            *raw_estimated_input_tokens,
+                            projected.or(*raw_estimated_input_tokens),
                             *estimate_scale_millis,
                             &events,
                         );
                     }
                     self.publish_model_request_finished(run, &turn, response_validated)
                         .await;
+                    // Keep request accounting, but never deliver a late result
+                    // to the session after the submitting grant is withdrawn.
+                    if !self.authorized() {
+                        return Err(Terminal::refused());
+                    }
                     if stream_overflow.load(Ordering::SeqCst) || prefix.exceeded.is_some() {
                         self.check_completed_stream_limits(
                             run,
@@ -3254,6 +3719,19 @@ impl Runtime {
                         stream_overflow.load(Ordering::SeqCst),
                     )
                     .await?;
+                    self.review(
+                        run,
+                        HookPoint::AfterModelResponse,
+                        None,
+                        HookReview::Model {
+                            validated: response_validated,
+                            failed: matches!(events.last(), Some(ProviderEvent::Failed(_))),
+                        },
+                    )
+                    .await?;
+                    if !self.authorized() {
+                        return Err(Terminal::refused());
+                    }
                     // Only joined access failures may replay this prepared
                     // request. Task output must be absent; summary text is
                     // private staging and can be discarded without replaying
@@ -3354,7 +3832,63 @@ impl Runtime {
                         }
                         return Err(Terminal::failed(error));
                     }
+                    if !self.hooks.is_empty()
+                        && result
+                            .as_ref()
+                            .is_err_and(|t| t.outcome == RunOutcome::Completed)
+                    {
+                        self.review(
+                            run,
+                            HookPoint::AfterTurnResult,
+                            None,
+                            HookReview::Turn {
+                                requests_tools: false,
+                            },
+                        )
+                        .await?;
+                        self.review(
+                            run,
+                            HookPoint::AfterTaskResult,
+                            None,
+                            HookReview::Task(RunOutcome::Completed),
+                        )
+                        .await?;
+                        self.gate(run, HookPoint::BeforeRunCompletion, None).await?;
+                        let mut state = self.shared.state.lock().await;
+                        let active = state
+                            .active
+                            .as_mut()
+                            .filter(|a| &a.run == run)
+                            .ok_or_else(Terminal::cancelled)?;
+                        if active.hook_turns > 0
+                            && active.continuation.is_none()
+                            && !active.child_follow_up
+                            && !active.command_follow_up
+                            && self
+                                .shared
+                                .limits
+                                .check_model_turns(active.turns_used)
+                                .is_ok()
+                        {
+                            active.hook_turns -= 1;
+                            active.response_recovery_note = Some(
+                                "A bounded host review requested another pass on the existing task. No additional permissions were granted.",
+                            );
+                            return Ok(RunState::Preparing);
+                        }
+                    }
                     if matches!(&result, Ok(RunState::ValidatingTools)) {
+                        self.review(
+                            run,
+                            HookPoint::AfterTurnResult,
+                            None,
+                            HookReview::Turn {
+                                requests_tools: true,
+                            },
+                        )
+                        .await?;
+                        self.gate(run, HookPoint::BeforeContextCompaction, None)
+                            .await?;
                         let reduction = {
                             let mut state = self.shared.state.lock().await;
                             let Some(active) =
@@ -3461,6 +3995,9 @@ impl Runtime {
     async fn deliver_steering(&self, run: &RunId) -> Result<(), Terminal> {
         let deliveries = {
             let mut state = self.shared.state.lock().await;
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
             let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
                 return Ok(());
             };
@@ -3531,6 +4068,9 @@ impl Runtime {
         let mut state = self.shared.state.lock().await;
         if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
             for payload in deliveries {
+                if !self.authorized() {
+                    return Err(Terminal::refused());
+                }
                 let result = emit_control(&self.shared, active, run, payload);
                 apply_required_control_outcome(active, result);
             }
@@ -3746,7 +4286,11 @@ impl Runtime {
         let Some(active) = state.active.as_mut() else {
             return;
         };
-        if &active.run != run || active.cancelled || active.token.is_cancelled() {
+        if &active.run != run
+            || active.cancelled
+            || active.token.is_cancelled()
+            || !self.authorized()
+        {
             return;
         }
         prefix.event_count = prefix.event_count.saturating_add(1);
@@ -4517,6 +5061,12 @@ impl Runtime {
                 .tools
                 .get(candidate.tool_name())
                 .filter(|_| !active.child_follow_up)
+                .filter(|_| {
+                    active
+                        .constraints
+                        .as_ref()
+                        .is_none_or(|c| c.permits(candidate.tool_name()))
+                })
             else {
                 let outcome = bound_outcome(&self.shared, denied_outcome("unknown tool"));
                 denied_results.push(denied_context(
@@ -4604,7 +5154,32 @@ impl Runtime {
     }
 
     async fn on_validating(&self, run: &RunId) -> Result<RunState, Terminal> {
+        let mut escalate = false;
+        if !self.hooks.is_empty() {
+            let candidate = {
+                let state = self.shared.state.lock().await;
+                state
+                    .active
+                    .as_ref()
+                    .filter(|a| &a.run == run && a.terminal.is_none())
+                    .and_then(|a| a.queue.front())
+                    .map(|q| (q.call.clone(), q.access))
+            };
+            if let Some((call, access)) = candidate {
+                escalate = self
+                    .gate(run, HookPoint::BeforeToolExecution, Some(&call))
+                    .await?;
+                if access != ToolAccess::Read {
+                    escalate |= self
+                        .gate(run, HookPoint::BeforeFileMutation, Some(&call))
+                        .await?;
+                }
+            }
+        }
         let mut state = self.shared.state.lock().await;
+        if !self.authorized() {
+            return Err(Terminal::refused());
+        }
         let Some(active) = state.active.as_mut() else {
             return Err(Terminal::cancelled());
         };
@@ -4648,6 +5223,7 @@ impl Runtime {
                     .lock()
                     .expect("session permissions lock")
                     .get(&active.session)
+                    .filter(|_| self.decision_provider.is_none() && self.authority.is_none())
                     .map_or(&[], Vec::as_slice),
                 queued.access,
             );
@@ -4676,6 +5252,37 @@ impl Runtime {
                 }
             };
         }
+        if escalate && !queued.needs_approval {
+            if self.shared.policy.is_unrestricted() {
+                return Ok(deny_queued(
+                    active,
+                    queued,
+                    "required approval is unavailable for native execution",
+                ));
+            }
+            // A stricter gate cannot turn a failing automatic scope check
+            // into a broader manual grant.
+            let scope = self.shared.policy.authorize_with_directories(
+                &queued.call,
+                self.shared
+                    .session_directories
+                    .lock()
+                    .expect("session permissions lock")
+                    .get(&active.session)
+                    .filter(|_| self.decision_provider.is_none() && self.authority.is_none())
+                    .map_or(&[], Vec::as_slice),
+                queued.access,
+            );
+            if scope.is_err() || scope.ok() != self.shared.policy.approval_scope(&queued.call).ok()
+            {
+                return Ok(deny_queued(
+                    active,
+                    queued,
+                    "hook requires an unavailable approval scope",
+                ));
+            }
+            queued.needs_approval = true;
+        }
         if active.read_only && (queued.needs_approval || queued.access != ToolAccess::Read) {
             // Read-only runs never prompt and never execute: the denial is
             // recorded exactly like the no-handler denial below, so no
@@ -4694,7 +5301,10 @@ impl Runtime {
             });
             return Ok(RunState::RecordingResult);
         }
-        if queued.needs_approval && !self.shared.has_approval_handler {
+        if queued.needs_approval
+            && self.decision_provider.is_none()
+            && (!self.shared.has_approval_handler || self.authority.is_some())
+        {
             let call = queued.call.call().clone();
             active.outcome_slot = Some((
                 call,
@@ -4781,7 +5391,16 @@ impl Runtime {
             expires_at_elapsed,
             self.shared.policy.revision(),
         );
-        let run_tool = port.allows_run_approval();
+        // Only the operator can use or mint reusable grants.
+        // An approval awaiting result review must not seed a cache before
+        // the review can refuse it.
+        let reusable = !escalate
+            && active.authority.is_none()
+            && !self
+                .hooks
+                .iter()
+                .any(|hook| hook.registration.point() == HookPoint::AfterApprovalDecision);
+        let run_tool = reusable && port.allows_run_approval();
         let summary = format!("run tool {}", queued.call.tool().name());
         let mut notice = ApprovalNotice::new(
             approval.clone(),
@@ -4799,8 +5418,21 @@ impl Runtime {
             .policy
             .approval_directory(&queued.call)
             .map_err(Terminal::failed)?
+            .filter(|_| reusable)
             .map(|path| path.to_string_lossy().into_owned());
         notice.validate().map_err(Terminal::failed)?;
+        if self.decision_provider.is_some() {
+            // Do not install an operator-resolvable notice. A binding identifies
+            // the exact pending call, but is not itself a delegated permit.
+            active.current = Some(CurrentCall {
+                call: queued.call,
+                item_key: queued.item_key,
+                provider_ref: queued.provider_ref,
+                binding: Some(binding),
+                dispatched: false,
+            });
+            return Ok(RunState::ExecutingTool);
+        }
         if run_tool
             && (active.run_tool_grants.get(binding.tool()) == Some(binding.scope())
                 || self
@@ -4821,10 +5453,37 @@ impl Runtime {
             });
             return Ok(RunState::ExecutingTool);
         }
+        // A proposal is not an approval. Do not publish a resolvable notice
+        // until the pre-request gate has settled outside the state lock.
+        if self
+            .hooks
+            .iter()
+            .any(|h| h.registration.point() == HookPoint::BeforeApprovalRequest)
+        {
+            drop(state);
+            self.gate(run, HookPoint::BeforeApprovalRequest, Some(&queued.call))
+                .await?;
+            state = self.shared.state.lock().await;
+        }
+        let active = state
+            .active
+            .as_mut()
+            .filter(|a| &a.run == run && !a.token.is_cancelled() && a.terminal.is_none())
+            .ok_or_else(Terminal::cancelled)?;
+        if binding.is_expired(active.started.elapsed())
+            || port.availability() == ToolAvailability::Revoked
+        {
+            return Ok(deny_queued(
+                active,
+                queued,
+                "approval request is no longer available",
+            ));
+        }
         active.pending.insert(
             approval.clone(),
             PendingApproval {
                 binding: binding.clone(),
+                run_tool,
                 directory: notice
                     .session_directory
                     .as_ref()
@@ -4995,6 +5654,30 @@ impl Runtime {
                     return Ok(RunState::RecordingResult);
                 }
                 Wake::Decision(decision) => {
+                    if self
+                        .hooks
+                        .iter()
+                        .any(|h| h.registration.point() == HookPoint::AfterApprovalDecision)
+                    {
+                        let call = self
+                            .shared
+                            .state
+                            .lock()
+                            .await
+                            .active
+                            .as_ref()
+                            .filter(|a| &a.run == run)
+                            .and_then(|a| a.current.as_ref())
+                            .map(|c| c.call.clone())
+                            .ok_or_else(Terminal::cancelled)?;
+                        self.review(
+                            run,
+                            HookPoint::AfterApprovalDecision,
+                            Some(&call),
+                            HookReview::Approval { allowed: decision },
+                        )
+                        .await?;
+                    }
                     let mut state = self.shared.state.lock().await;
                     if let Some(active) = state.active.as_mut()
                         && &active.run == run
@@ -5027,6 +5710,9 @@ impl Runtime {
     async fn on_executing(&self, run: &RunId) -> Result<RunState, Terminal> {
         let setup = {
             let mut state = self.shared.state.lock().await;
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
             let Some(active) = state.active.as_mut() else {
                 return Err(Terminal::cancelled());
             };
@@ -5110,6 +5796,7 @@ impl Runtime {
                         .lock()
                         .expect("session permissions lock")
                         .get(&active.session)
+                        .filter(|_| self.decision_provider.is_none() && self.authority.is_none())
                         .map_or(&[], Vec::as_slice),
                     registered.access,
                 ) {
@@ -5161,6 +5848,16 @@ impl Runtime {
             let tool = registered.port.clone();
             let wake = active.wake.clone();
             let token = active.token.clone();
+            let delegated = self
+                .decision_provider
+                .as_ref()
+                .zip(current.binding.as_ref())
+                .map(|(provider, binding)| {
+                    let deadline = (active.started + binding.expires_at_elapsed())
+                        .min(tool_deadline)
+                        .min(StdInstant::now() + Duration::from_secs(30));
+                    (provider, binding.clone(), registered.access, deadline)
+                });
             (
                 active.session.clone(),
                 call,
@@ -5171,11 +5868,76 @@ impl Runtime {
                 wake,
                 token,
                 intent,
+                delegated,
             )
         };
-        let (session, call, tool, context, tool_deadline, run_deadline, wake, token, intent) =
-            setup;
+        let (
+            session,
+            call,
+            tool,
+            context,
+            tool_deadline,
+            run_deadline,
+            wake,
+            token,
+            intent,
+            delegated,
+        ) = setup;
         let call_id = call.call().clone();
+        let mut permit = None;
+        if let Some((provider, binding, access, deadline)) = delegated {
+            self.gate(run, HookPoint::BeforeApprovalRequest, Some(&call))
+                .await?;
+            if !self.authorized() || token.is_cancelled() || StdInstant::now() >= deadline {
+                return Err(Terminal::refused());
+            }
+            let mut answer = provider.request_for_dispatch(&session, &binding, access, deadline);
+            let allowed = loop {
+                if token.is_cancelled()
+                    || !self.authorized()
+                    || StdInstant::now() >= deadline
+                    || tool.availability() == ToolAvailability::Revoked
+                {
+                    break None;
+                }
+                tokio::select! {
+                    reply = &mut answer => break reply,
+                    () = wake.notified() => {}
+                    () = tokio::time::sleep(deadline.saturating_duration_since(StdInstant::now()).min(APPROVAL_REVOCATION_CHECK)) => {}
+                }
+            };
+            drop(answer);
+            self.review(
+                run,
+                HookPoint::AfterApprovalDecision,
+                Some(&call),
+                HookReview::Approval {
+                    allowed: allowed.is_some(),
+                },
+            )
+            .await?;
+            match allowed {
+                Some(check) if !token.is_cancelled() && StdInstant::now() < deadline => {
+                    permit = Some((deadline, check));
+                }
+                _ => {
+                    let mut state = self.shared.state.lock().await;
+                    let active = state
+                        .active
+                        .as_mut()
+                        .filter(|a| &a.run == run)
+                        .ok_or_else(Terminal::cancelled)?;
+                    active.outcome_slot = Some((
+                        call_id,
+                        denied_outcome("delegated approval denied or unavailable"),
+                    ));
+                    return Ok(RunState::RecordingResult);
+                }
+            }
+        }
+        if !self.authorized() {
+            return Err(Terminal::refused());
+        }
         if let Err(error) = self
             .persist_write(&session, run, StoreWrite::Intent(intent.clone()))
             .await
@@ -5254,74 +6016,6 @@ impl Runtime {
                 ));
                 return Ok(RunState::RecordingResult);
             }
-            let Some(current) = active.current.as_ref() else {
-                return Ok(RunState::ValidatingTools);
-            };
-            let authorization = if let Some(binding) = current.binding.as_ref() {
-                binding
-                    .check_valid_for_dispatch(
-                        call.run(),
-                        call.call(),
-                        call.tool(),
-                        call.args(),
-                        self.shared.policy.revision(),
-                        active.started.elapsed(),
-                    )
-                    .ok()
-                    .map(|()| binding.scope().clone())
-            } else {
-                let Some(registered) = self.shared.tools.get(call.tool().name()) else {
-                    active.outcome_slot = Some((
-                        call_id,
-                        denied_outcome("tool registration changed before dispatch"),
-                    ));
-                    return Ok(RunState::RecordingResult);
-                };
-                self.shared
-                    .policy
-                    .authorize_with_directories(
-                        &call,
-                        self.shared
-                            .session_directories
-                            .lock()
-                            .expect("session permissions lock")
-                            .get(&active.session)
-                            .map_or(&[], Vec::as_slice),
-                        registered.access,
-                    )
-                    .ok()
-            };
-            let authorization = authorization.and_then(|scope| {
-                self.shared
-                    .tools
-                    .get(call.tool().name())?
-                    .port
-                    .bind_dispatch_scope(scope)
-            });
-            if authorization.as_ref() != Some(&intent.scope) {
-                active.outcome_slot = Some((
-                    call_id,
-                    denied_outcome("dispatch authority changed during persistence"),
-                ));
-                return Ok(RunState::RecordingResult);
-            }
-            let delivery = emit_control(
-                &self.shared,
-                active,
-                run,
-                EventPayload::ToolStarted(ToolStartedInfo {
-                    call: call.call().clone(),
-                    tool: call.tool().clone(),
-                    args_preview: self.shared.policy.tool_started_preview(&call).ok(),
-                }),
-            );
-            apply_required_control_outcome(active, delivery);
-            if active.terminal.is_some() {
-                return Ok(RunState::Finished);
-            }
-            if let Some(current) = active.current.as_mut() {
-                current.dispatched = true;
-            }
         }
         #[cfg(test)]
         let probe = self
@@ -5333,11 +6027,134 @@ impl Runtime {
             .map(|sender| (sender, call.run().clone(), call.call().clone()));
         #[cfg(test)]
         let submitted = probe.as_ref().map(|_| StdInstant::now());
+        let driver = self.clone();
         let mut handle = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             if let Some((sender, run, call_id)) = probe {
                 let entered = StdInstant::now();
                 let _ = sender.send((run, call_id, submitted.unwrap(), entered));
+            }
+            // Queueing a worker is not authority to execute.
+            let backend = tool.backend_state();
+            let refused = || {
+                (
+                    denied_outcome("dispatch authority changed during persistence"),
+                    backend,
+                )
+            };
+            {
+                let mut state = driver.shared.state.blocking_lock();
+                let Some(active) = state.active.as_mut().filter(|a| {
+                    &a.run == call.run()
+                        && !a.cancelled
+                        && a.terminal.is_none()
+                        && a.outcome_slot.is_none()
+                }) else {
+                    return refused();
+                };
+                let Some(current) = active.current.as_ref() else {
+                    return refused();
+                };
+                let authorization = if let Some(binding) = current.binding.as_ref() {
+                    binding
+                        .check_valid_for_dispatch(
+                            call.run(),
+                            call.call(),
+                            call.tool(),
+                            call.args(),
+                            driver.shared.policy.revision(),
+                            active.started.elapsed(),
+                        )
+                        .ok()
+                        .map(|()| binding.scope().clone())
+                } else {
+                    let Some(registered) = driver.shared.tools.get(call.tool().name()) else {
+                        return refused();
+                    };
+                    driver
+                        .shared
+                        .policy
+                        .authorize_with_directories(
+                            &call,
+                            driver
+                                .shared
+                                .session_directories
+                                .lock()
+                                .expect("session permissions lock")
+                                .get(&active.session)
+                                .filter(|_| {
+                                    driver.decision_provider.is_none() && driver.authority.is_none()
+                                })
+                                .map_or(&[], Vec::as_slice),
+                            registered.access,
+                        )
+                        .ok()
+                };
+                let authorization = authorization.and_then(|scope| {
+                    driver
+                        .shared
+                        .tools
+                        .get(call.tool().name())?
+                        .port
+                        .bind_dispatch_scope(scope)
+                });
+                if backend == BackendState::Unavailable
+                    || current.call != call
+                    || current.dispatched
+                    || authorization.as_ref() != Some(&intent.scope)
+                    || (current.binding.is_some()
+                        && (driver.shared.policy.is_development()
+                            || driver.shared.policy.is_container())
+                        && driver.shared.policy.approval_scope(&call).ok().as_ref()
+                            != current.binding.as_ref().map(ApprovalBinding::scope))
+                    || tool.availability() == ToolAvailability::Revoked
+                    || !driver.authorized()
+                    || context.check_active().is_err()
+                {
+                    return refused();
+                }
+                let permit = if let Some((deadline, check)) = permit {
+                    if StdInstant::now() >= deadline {
+                        return refused();
+                    }
+                    let Some(consume) = check() else {
+                        return refused();
+                    };
+                    if !driver.authorized() {
+                        return refused();
+                    }
+                    Some((deadline, consume))
+                } else {
+                    None
+                };
+                let delivery = emit_control(
+                    &driver.shared,
+                    active,
+                    call.run(),
+                    EventPayload::ToolStarted(ToolStartedInfo {
+                        call: call.call().clone(),
+                        tool: call.tool().clone(),
+                        args_preview: driver.shared.policy.tool_started_preview(&call).ok(),
+                    }),
+                );
+                apply_required_control_outcome(active, delivery);
+                if active.terminal.is_some()
+                    || active.force_terminal.is_some()
+                    || context.check_active().is_err()
+                    || tool.availability() == ToolAvailability::Revoked
+                    || !driver.authorized()
+                {
+                    return refused();
+                }
+                if let Some((deadline, consume)) = permit {
+                    if StdInstant::now() >= deadline {
+                        return refused();
+                    }
+                    consume();
+                }
+                if let Some(current) = active.current.as_mut() {
+                    current.dispatched = true;
+                }
             }
             let outcome = tool.execute(&call, &context);
             let backend = tool.backend_state();
@@ -5478,6 +6295,19 @@ impl Runtime {
         let Some((call, outcome)) = active.outcome_slot.take() else {
             return Ok(RunState::ValidatingTools);
         };
+        // Preserve the evidence for reconciliation and pair the accepted
+        // call, but do not retain tool content past the grant's lifetime.
+        let outcome = if active
+            .current
+            .as_ref()
+            .is_some_and(|current| current.dispatched)
+            && !self.authorized()
+        {
+            active.force_terminal.get_or_insert(RunOutcome::Refused);
+            withheld_outcome(&outcome)
+        } else {
+            outcome
+        };
         let outcome = bound_outcome(&self.shared, outcome);
         active.outcomes.push(OutcomeSummary {
             call: call.clone(),
@@ -5485,6 +6315,7 @@ impl Runtime {
             effect: outcome.effect(),
             evidence: outcome.evidence(),
         });
+        let mut reviewed = None;
         if let Some(current) = active.current.take() {
             if current.dispatched {
                 active.dispatched_calls.insert(call.clone());
@@ -5498,7 +6329,15 @@ impl Runtime {
             )
             .map_err(Terminal::failed)?;
             active.conversation.push(item);
+            reviewed = Some(current.call);
         }
+        let review = HookReview::Tool {
+            status: outcome.status(),
+            effect: outcome.effect(),
+            evidence: outcome.evidence(),
+        };
+        let cleanup_session = active.session.clone();
+        let cleanup_call = reviewed.clone();
         let delivery = emit_control(
             &self.shared,
             active,
@@ -5511,6 +6350,13 @@ impl Runtime {
             active.terminal.get_or_insert(outcome);
         }
         drop(state);
+        self.observe_cleanup(
+            &cleanup_session,
+            run,
+            HookPoint::ToolCleanup,
+            cleanup_call.as_ref(),
+            review,
+        );
         if let Err(error) = self.persist_pending_source(run, StoreWait::Required).await {
             let mut state = self.shared.state.lock().await;
             if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
@@ -5522,6 +6368,15 @@ impl Runtime {
             }
             return Ok(RunState::Finished);
         }
+        self.review(
+            run,
+            HookPoint::AfterToolExecution,
+            reviewed.as_ref(),
+            review,
+        )
+        .await?;
+        self.gate(run, HookPoint::BeforeContextCompaction, None)
+            .await?;
         let mut state = self.shared.state.lock().await;
         let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
             return Err(Terminal::cancelled());
@@ -5828,6 +6683,7 @@ impl Runtime {
             state.active = Some(active);
             return;
         }
+        let cleanup_session = active.session.clone();
         if let Some((turn, handle)) = context_compaction::finish_background_summary(&mut active) {
             let outcome = emit_control(
                 &self.shared,
@@ -5863,6 +6719,11 @@ impl Runtime {
                             .filter(|error| error.category() == ErrorCategory::Cancelled)
                     }),
             )
+        } else if active.authority_withdrawn {
+            (
+                active.terminal.unwrap_or(RunOutcome::Refused),
+                active.terminal_error.clone(),
+            )
         } else {
             (outcome, error)
         };
@@ -5885,6 +6746,11 @@ impl Runtime {
                 .current
                 .as_ref()
                 .is_some_and(|current| current.dispatched && current.call.call() == &call);
+            let decided = if dispatched && !self.authorized() {
+                withheld_outcome(&decided)
+            } else {
+                decided
+            };
             if dispatched
                 && !active.conversation.iter().any(|item| {
                     matches!(item, ModelContextItem::ToolResult { call: recorded, .. } if recorded == &call)
@@ -5908,6 +6774,16 @@ impl Runtime {
                 effect: decided.effect(),
                 evidence: decided.evidence(),
             });
+            let cleanup_review = HookReview::Tool {
+                status: decided.status(),
+                effect: decided.effect(),
+                evidence: decided.evidence(),
+            };
+            let cleanup_call = active
+                .current
+                .as_ref()
+                .filter(|current| current.call.call() == &call)
+                .map(|current| current.call.clone());
             emit_control(
                 &self.shared,
                 &mut active,
@@ -5917,12 +6793,20 @@ impl Runtime {
                     outcome: decided,
                 }),
             );
+            self.observe_cleanup(
+                &cleanup_session,
+                run,
+                HookPoint::ToolCleanup,
+                cleanup_call.as_ref(),
+                cleanup_review,
+            );
         }
         // Defensive: a supervised driver failure can end the run while a
         // call was admitted but no outcome was recorded. The honest record
         // is an unknown cancellation, never a fabricated success.
         let mut unrecorded_current_call = false;
         if let Some(current) = active.current.take() {
+            let cleanup_call = current.call.clone();
             let call = current.call.call().clone();
             if current.dispatched {
                 active.dispatched_calls.insert(call.clone());
@@ -5936,6 +6820,11 @@ impl Runtime {
                     effect: decided.effect(),
                     evidence: decided.evidence(),
                 });
+                let cleanup_review = HookReview::Tool {
+                    status: decided.status(),
+                    effect: decided.effect(),
+                    evidence: decided.evidence(),
+                };
                 emit_control(
                     &self.shared,
                     &mut active,
@@ -5944,6 +6833,13 @@ impl Runtime {
                         call,
                         outcome: decided,
                     }),
+                );
+                self.observe_cleanup(
+                    &cleanup_session,
+                    run,
+                    HookPoint::ToolCleanup,
+                    Some(&cleanup_call),
+                    cleanup_review,
                 );
             }
         }
@@ -5972,6 +6868,13 @@ impl Runtime {
         let delivery_closed =
             delivery == ControlOutcome::Closed || self.shared.control_closed.load(Ordering::SeqCst);
         let delivery_truncated = delivery_closed || delivery == ControlOutcome::Exhausted;
+        self.observe_cleanup(
+            &cleanup_session,
+            run,
+            HookPoint::RunCleanup,
+            None,
+            HookReview::Entry,
+        );
         self.shared.diagnostic(format_args!(
             "nxa-runtime: run finished run={} outcome={outcome:?} error_category={:?} source_persistence={persistence:?} adapter={} turns={} calls={} elapsed_ms={} output_limit_recovery_used={} data_dropped={} terminal_delivery={delivery:?}",
             run.as_str(),
@@ -6853,6 +7756,17 @@ fn record_denied(
     apply_required_control_outcome(active, delivery);
 }
 
+fn withheld_outcome(outcome: &ToolOutcome) -> ToolOutcome {
+    ToolOutcome::new(
+        outcome.status(),
+        outcome.effect(),
+        outcome.evidence(),
+        "tool result withheld after revocation",
+        true,
+    )
+    .expect("bounded redaction")
+}
+
 fn bound_outcome(shared: &Arc<Shared>, outcome: ToolOutcome) -> ToolOutcome {
     let budget = shared.effective_output_budget;
     if outcome.content().len() <= budget {
@@ -7124,6 +8038,9 @@ fn flush_text(shared: &Arc<Shared>, active: &mut ActiveRun) {
     let event = run_event(active, seq, EventPayload::AssistantTextDelta(fragment));
     match shared.data_tx.try_reserve() {
         Ok(permit) => {
+            if let Some(observer) = &active.observer {
+                observer(&event);
+            }
             permit.send(event);
             commit_sequence(active, seq);
         }
@@ -7145,7 +8062,11 @@ fn emit_data(shared: &Arc<Shared>, active: &mut ActiveRun, run: &RunId, payload:
     let seq = active.next_seq;
     match shared.data_tx.try_reserve() {
         Ok(permit) => {
-            permit.send(run_event(active, seq, payload));
+            let event = run_event(active, seq, payload);
+            if let Some(observer) = &active.observer {
+                observer(&event);
+            }
+            permit.send(event);
             commit_sequence(active, seq);
         }
         Err(_) => active.data_dropped = true,
@@ -7256,8 +8177,12 @@ fn emit_control(
     flush_text(shared, active);
     let seq = active.next_seq;
     let event = run_event(active, seq, payload);
+    let observed = active.observer.as_ref().map(|sink| (sink, event.clone()));
     let outcome = deliver_control(shared, event);
     if matches!(outcome, ControlOutcome::Sent | ControlOutcome::Buffered) {
+        if let Some((sink, event)) = observed {
+            sink(&event);
+        }
         commit_sequence(active, seq);
     }
     outcome
@@ -7500,6 +8425,9 @@ fn snapshot_view(
 
 #[cfg(test)]
 mod tests {
+    mod decision_tests;
+    mod profile_tests;
+
     #[test]
     fn restored_history_only_replays_images_with_durable_provider_output() {
         use super::*;
@@ -7753,7 +8681,7 @@ mod tests {
     }
 
     pub(super) struct FakeProvider {
-        calls: AtomicUsize,
+        pub(super) calls: AtomicUsize,
         script: StdMutex<VecDeque<Vec<ProviderEvent>>>,
         delay: Duration,
     }
@@ -8674,6 +9602,71 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn cancellation_rejects_one_shot_approval_and_denial() {
+        let mut tool = FakeTool::succeeding("plugin_test_once", nxa_core::M0_REVISION);
+        tool.run_approval = true;
+        let tool = Arc::new(tool);
+        let (runtime, mut streams) = Runtime::new(
+            quick_config(),
+            Arc::new(FakeProvider::new(vec![
+                FakeProvider::tool_turn(vec![candidate("plugin_test_once", "{}")]),
+                FakeProvider::stop_turn("done"),
+            ])),
+            vec![ToolRegistration::mutation(tool.clone())],
+        );
+        let submitted = runtime.submit(submit_cmd("cancel-once")).await;
+        assert_eq!(submitted.reply(), CommandReply::Accepted);
+        let run = submitted.run().cloned().expect("run id");
+        let notice = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = streams.control.recv().await.expect("control event");
+                if let EventPayload::ApprovalRequired(notice) = event.payload() {
+                    break notice.clone();
+                }
+            }
+        })
+        .await
+        .expect("approval notice");
+        assert_eq!(
+            runtime
+                .cancel(CancelCommand {
+                    request: RequestId::new("cancel-once-command").unwrap(),
+                    run: run.clone(),
+                })
+                .await
+                .reply(),
+            CommandReply::Accepted
+        );
+        assert_eq!(
+            runtime
+                .approve(ApproveCommand {
+                    request: RequestId::new("approve-after-cancel").unwrap(),
+                    run: run.clone(),
+                    call: notice.call.clone(),
+                    approval: notice.approval.clone(),
+                })
+                .await
+                .reply(),
+            CommandReply::StaleOrUnknownTarget
+        );
+        assert_eq!(
+            runtime
+                .deny(DenyCommand {
+                    request: RequestId::new("deny-after-cancel").unwrap(),
+                    run: run.clone(),
+                    call: notice.call,
+                    approval: notice.approval,
+                })
+                .await
+                .reply(),
+            CommandReply::StaleOrUnknownTarget
+        );
+        let (_, finished) = collect_until_finished(&mut streams.data, &mut streams.control).await;
+        assert_eq!(finished.outcome(), RunOutcome::Cancelled);
+        assert_eq!(tool.executed.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn run_tool_approval_covers_new_arguments_but_not_other_tools_or_next_run() {
         check_tool_approval_lifetime(false);
@@ -8709,6 +9702,8 @@ mod tests {
                     "plugin_test_first",
                     "{}",
                 )]),
+                FakeProvider::stop_turn("done"),
+                FakeProvider::tool_turn(vec![candidate("scoped", "plugin_test_first", "{}")]),
                 FakeProvider::stop_turn("done"),
             ])),
             vec![
@@ -8792,6 +9787,25 @@ mod tests {
                 })
                 .await;
             collect_until_finished(&mut streams.data, &mut streams.control).await;
+            if session_grant {
+                let scoped = runtime.clone().with_authority(|| true);
+                let reply = scoped.submit(submit_cmd("scoped-run-tool")).await;
+                assert_eq!(reply.reply(), CommandReply::Accepted);
+                let (events, finished) =
+                    collect_until_finished(&mut streams.data, &mut streams.control).await;
+                assert_eq!(finished.outcome(), RunOutcome::Completed);
+                assert_eq!(
+                    tool_finished_map(&events).values().next().unwrap().status(),
+                    ExecutionStatus::Denied
+                );
+                assert!(
+                    !events
+                        .control
+                        .iter()
+                        .any(|event| matches!(event.payload(), EventPayload::ApprovalRequired(_)))
+                );
+                assert_eq!(first.executed.load(Ordering::SeqCst), 4);
+            }
         });
     }
 
@@ -9253,6 +10267,255 @@ mod tests {
                 assert_eq!(info.tool.name(), "host_read");
                 assert_eq!(info.args_preview.as_deref(), preview);
                 assert_eq!(bed.read_tool.executed.load(Ordering::SeqCst), 1);
+            });
+        }
+    }
+
+    #[test]
+    fn completion_hook_cannot_replenish_its_own_turn_budget() {
+        use nxa_core::hooks::{HookOutcome, HookReason, HookRegistration};
+        let mut bed = bed_with(
+            (0..6)
+                .map(|_| FakeProvider::stop_turn("reviewed"))
+                .collect(),
+            quick_config(),
+            Duration::ZERO,
+        );
+        let hook = RunHook {
+            registration: HookRegistration::with_default_timeout(
+                "review",
+                HookPoint::BeforeRunCompletion,
+                true,
+            )
+            .unwrap(),
+            invoke: Arc::new(|_, _, _, _| {
+                Box::pin(async {
+                    Ok(HookOutcome::ContinueBounded {
+                        turns: 1,
+                        reason: HookReason::new("review").unwrap(),
+                    })
+                })
+            }),
+        };
+        test_rt().block_on(async {
+            let runtime = bed.runtime.with_run_hooks(vec![hook]).unwrap();
+            assert_eq!(
+                runtime.submit(submit_cmd("review")).await.reply(),
+                CommandReply::Accepted
+            );
+            let (_, finished) = collect_until_finished(&mut bed.data, &mut bed.control).await;
+            assert_eq!(finished.outcome(), RunOutcome::Completed);
+            assert_eq!(bed.provider.calls.load(Ordering::SeqCst), 5);
+        });
+    }
+
+    #[tokio::test]
+    async fn cleanup_reviews_run_detached_and_report_after_completion() {
+        use nxa_core::hooks::{HookOutcome, HookRegistration};
+
+        let mut bed = bed_with(
+            vec![
+                FakeProvider::tool_turn(vec![candidate("host_read", r#"{"path":"src"}"#)]),
+                FakeProvider::stop_turn("done"),
+            ],
+            quick_config(),
+            Duration::ZERO,
+        );
+        let (reports, received) = std::sync::mpsc::sync_channel(4);
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let cleanup_hook = |point: HookPoint| {
+            let barrier = Arc::clone(&barrier);
+            RunHook {
+                registration: HookRegistration::new(point.as_str(), point, false, 5_000).unwrap(),
+                invoke: Arc::new(move |_, _, call, review| {
+                    if point == HookPoint::ToolCleanup {
+                        assert!(call.is_some());
+                        assert!(matches!(review, HookReview::Tool { .. }));
+                    } else {
+                        assert!(call.is_none());
+                        assert_eq!(review, HookReview::Entry);
+                    }
+                    let barrier = Arc::clone(&barrier);
+                    Box::pin(async move {
+                        barrier.wait().await;
+                        Ok(HookOutcome::Suggest {
+                            text: format!("{} cleanup", point.as_str()),
+                        })
+                    })
+                }),
+            }
+        };
+        let runtime = bed
+            .runtime
+            .clone()
+            .with_hook_reports(reports)
+            .with_run_hooks(vec![
+                cleanup_hook(HookPoint::ToolCleanup),
+                cleanup_hook(HookPoint::RunCleanup),
+            ])
+            .unwrap();
+        assert_eq!(
+            runtime.submit(submit_cmd("cleanup")).await.reply(),
+            CommandReply::Accepted
+        );
+        let (_, finished) = tokio::time::timeout(
+            Duration::from_secs(2),
+            collect_until_finished(&mut bed.data, &mut bed.control),
+        )
+        .await
+        .expect("cleanup review must not delay the terminal");
+        assert_eq!(finished.outcome(), RunOutcome::Completed);
+        assert!(received.try_recv().is_err(), "cleanup is still pending");
+        tokio::time::timeout(Duration::from_secs(2), barrier.wait())
+            .await
+            .expect("release cleanup hooks");
+        let mut reports = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                let mut reports = Vec::new();
+                for _ in 0..2 {
+                    reports.push(
+                        received
+                            .recv_timeout(Duration::from_secs(2))
+                            .expect("cleanup report"),
+                    );
+                }
+                reports
+            }),
+        )
+        .await
+        .expect("cleanup reports arrive")
+        .unwrap();
+        reports.sort_by_key(|report| report.point);
+        assert_eq!(
+            reports
+                .iter()
+                .map(|report| report.point)
+                .collect::<Vec<_>>(),
+            [HookPoint::RunCleanup, HookPoint::ToolCleanup]
+        );
+        for report in reports {
+            assert_eq!(report.suggestions.len(), 1);
+            assert_eq!(
+                report.suggestions[0].text(),
+                format!("{} cleanup", report.point.as_str())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn authority_withdrawal_during_entry_gate_preserves_refusal() {
+        use nxa_core::hooks::{HookOutcome, HookRegistration};
+
+        let live = Arc::new(AtomicBool::new(true));
+        let gate_live = Arc::clone(&live);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate_entered = Arc::clone(&entered);
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn("unused")])),
+            Vec::new(),
+        );
+        let scoped = runtime
+            .clone()
+            .with_authority(move || gate_live.load(Ordering::SeqCst))
+            .with_run_hooks(vec![RunHook {
+                registration: HookRegistration::new("hold-run", HookPoint::BeforeRun, false, 5_000)
+                    .unwrap(),
+                invoke: Arc::new(move |_, _, _, _| {
+                    let entered = Arc::clone(&gate_entered);
+                    Box::pin(async move {
+                        entered.notify_one();
+                        std::future::pending::<Result<HookOutcome, nxa_core::hooks::HookFailure>>()
+                            .await
+                    })
+                }),
+            }])
+            .unwrap();
+        let command = SubmitCommand::new(
+            RequestId::new("req-withdraw-gate").unwrap(),
+            SessionId::new("sess-withdraw-gate").unwrap(),
+            "hold",
+            "test-profile",
+        )
+        .unwrap();
+        let submitted = scoped.submit(command).await;
+        assert_eq!(submitted.reply(), CommandReply::Accepted);
+        let run = submitted.run().cloned().expect("run id");
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .expect("entry gate reached");
+        live.store(false, Ordering::SeqCst);
+        let outcome = tokio::time::timeout(Duration::from_secs(2), runtime.wait_for_terminal(&run))
+            .await
+            .expect("authority withdrawal settles the pending gate");
+        assert_eq!(outcome, Some(RunOutcome::Refused));
+    }
+
+    #[test]
+    fn required_hook_failure_before_dispatch_and_after_result_has_distinct_effects() {
+        use nxa_core::hooks::{HookFailure, HookRegistration};
+        for (point, tool, executed) in [
+            (HookPoint::AfterTurnResult, "host_read", 0),
+            (HookPoint::BeforeToolExecution, "host_read", 0),
+            (HookPoint::BeforeFileMutation, "host_write", 0),
+            (HookPoint::AfterToolExecution, "host_read", 1),
+        ] {
+            let mut bed = bed_with(
+                vec![
+                    FakeProvider::tool_turn(vec![candidate(tool, r#"{"path":"src"}"#)]),
+                    FakeProvider::stop_turn("done"),
+                ],
+                quick_config(),
+                Duration::ZERO,
+            );
+            let hook = RunHook {
+                registration: HookRegistration::with_default_timeout("review", point, true)
+                    .unwrap(),
+                invoke: Arc::new(move |_, _, _, review| {
+                    if point == HookPoint::AfterToolExecution {
+                        assert!(matches!(
+                            review,
+                            HookReview::Tool {
+                                status: ExecutionStatus::Succeeded,
+                                ..
+                            }
+                        ));
+                    }
+                    Box::pin(async { Err(HookFailure::Disconnected) })
+                }),
+            };
+            let (reports, received) = std::sync::mpsc::sync_channel(1);
+            let runtime = bed
+                .runtime
+                .with_run_hooks(vec![hook])
+                .unwrap()
+                .with_hook_reports(reports);
+            test_rt().block_on(async {
+                let reply = runtime.submit(submit_cmd("review")).await;
+                assert_eq!(reply.reply(), CommandReply::Accepted);
+                let (events, finished) =
+                    collect_until_finished(&mut bed.data, &mut bed.control).await;
+                assert_eq!(finished.outcome(), RunOutcome::Refused);
+                assert_eq!(bed.read_tool.executed.load(Ordering::SeqCst), executed);
+                assert_eq!(bed.write_tool.executed.load(Ordering::SeqCst), 0);
+                assert_eq!(tool_started_calls(&events).len(), executed);
+                assert_eq!(tool_finished_map(&events).len(), executed);
+                let report = received.try_recv().expect("hook failure report");
+                assert_eq!(report.point, point);
+                assert_eq!(report.run, *reply.run().unwrap());
+                assert!(matches!(
+                    report.gate,
+                    nxa_core::hooks::HookGate::Deny { .. }
+                ));
+                assert_eq!(
+                    report.diagnostics,
+                    [nxa_core::hooks::HookDiagnostic::HookFailed { required: true }]
+                );
             });
         }
     }
@@ -10853,6 +12116,150 @@ mod cov_runtime_private {
     }
 
     #[tokio::test]
+    async fn task_gates_follow_the_configuring_parent_handle() {
+        use super::tests::FakeProvider;
+        use nxa_core::hooks::{HookFailure, HookOutcome, HookRegistration};
+        for (point, calls) in [(HookPoint::BeforeTask, 0), (HookPoint::AfterTaskResult, 1)] {
+            let (runtime, _streams) = Runtime::new(
+                RuntimeConfig {
+                    limits: Limits::m0_test(),
+                    policy: Policy::m0_test(),
+                    has_approval_handler: false,
+                },
+                Arc::new(NoopProvider),
+                Vec::new(),
+            );
+            let (reports, received) = std::sync::mpsc::sync_channel(4);
+            let (entered, mut entered_wait) = tokio::sync::mpsc::unbounded_channel();
+            let release = Arc::new(tokio::sync::Notify::new());
+            let hold_release = Arc::clone(&release);
+            let submitting = runtime
+                .clone()
+                .with_hook_reports(reports)
+                .with_run_hooks(vec![
+                    RunHook {
+                        registration: HookRegistration::with_default_timeout(
+                            "task-review",
+                            point,
+                            true,
+                        )
+                        .unwrap(),
+                        invoke: Arc::new(|_, _, _, _| {
+                            Box::pin(async { Err(HookFailure::Disconnected) })
+                        }),
+                    },
+                    RunHook {
+                        registration: HookRegistration::with_default_timeout(
+                            "hold-parent",
+                            HookPoint::BeforeModelRequest,
+                            false,
+                        )
+                        .unwrap(),
+                        invoke: Arc::new(move |_, _, _, _| {
+                            let entered = entered.clone();
+                            let release = Arc::clone(&hold_release);
+                            Box::pin(async move {
+                                let _ = entered.send(());
+                                release.notified().await;
+                                Ok(HookOutcome::Continue)
+                            })
+                        }),
+                    },
+                ])
+                .unwrap();
+            let command = SubmitCommand::new(
+                RequestId::new(format!("req-parent-{}", point.as_str())).expect("valid request"),
+                SessionId::new("sess-parent-review").expect("valid session"),
+                "do work",
+                "test-profile",
+            )
+            .expect("submit builds");
+            let submitted = submitting.submit(command).await;
+            assert_eq!(submitted.reply(), CommandReply::Accepted);
+            let parent = submitted.run().cloned().expect("parent run id");
+            tokio::time::timeout(Duration::from_secs(2), entered_wait.recv())
+                .await
+                .expect("parent reaches model gate")
+                .expect("parent gate signal");
+            let job = RequestId::new(format!("child-{}", point.as_str())).unwrap();
+            let provider = Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn(
+                "private answer",
+            )]));
+            runtime
+                .start_exploration(&parent, job.clone(), "inspect", provider.clone(), vec![])
+                .await
+                .unwrap();
+            let crate::ExplorationWait::Finished(result) =
+                runtime.await_exploration(&parent, &job).await
+            else {
+                panic!("missing task result");
+            };
+            assert_eq!(
+                provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+                calls
+            );
+            assert_eq!(result.outcome, RunOutcome::Refused);
+            assert!(result.text.is_empty());
+            let report = received.try_recv().expect("child gate report");
+            assert_eq!(report.point, point);
+            assert_ne!(report.run, parent);
+            assert_eq!(report.diagnostics.len(), 1);
+            release.notify_one();
+            tokio::time::timeout(Duration::from_secs(2), runtime.wait_for_terminal(&parent))
+                .await
+                .expect("parent settles");
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_child_admission_shares_a_finite_parent_budget_across_handles() {
+        use super::tests::FakeProvider;
+        let mut limits = Limits::m0_test();
+        limits.max_tool_calls_per_run = 1;
+        limits.max_tool_calls_per_turn = 1;
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(NoopProvider),
+            Vec::new(),
+        );
+        let parent = RunId::new("scoped-parent").unwrap();
+        let mut active = active_for(&parent);
+        active.constraints = Some(Arc::new(RunConstraints {
+            read_only: true,
+            delegate: true,
+            tools: Default::default(),
+        }));
+        runtime.shared.state.lock().await.active = Some(active);
+        let provider = Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn("done")]));
+        let first = RequestId::new("first").unwrap();
+        runtime
+            .start_exploration(&parent, first.clone(), "inspect", provider.clone(), vec![])
+            .await
+            .unwrap();
+        assert!(matches!(
+            runtime.await_exploration(&parent, &first).await,
+            crate::ExplorationWait::Finished(_)
+        ));
+        let error = runtime
+            .clone()
+            .start_exploration(
+                &parent,
+                RequestId::new("second").unwrap(),
+                "inspect",
+                provider.clone(),
+                vec![],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::ResourceLimit);
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn exploration_uses_the_parents_model_turn_and_tool_call_limits() {
         use super::tests::{FakeProvider, FakeTool};
 
@@ -11061,6 +12468,27 @@ mod cov_runtime_private {
                 runtime.await_exploration(&unrelated, &b).await,
                 crate::ExplorationWait::Unknown
             );
+            assert!(!runtime.stop_exploration(&unrelated, &c));
+            assert!(runtime.stop_exploration(&parent, &c));
+            assert!(!runtime.stop_exploration(&parent, &c));
+            let stopped = runtime.exploration_preview(&parent, &c).await.unwrap();
+            assert_eq!(
+                stopped.status,
+                Some(nxa_core::provider::ChildStatus::Cancelled)
+            );
+            assert!(stopped.text.is_empty());
+            assert_eq!(
+                runtime.await_exploration(&parent, &c).await,
+                crate::ExplorationWait::ParentStopped
+            );
+            assert!(
+                runtime
+                    .exploration_preview(&parent, &a)
+                    .await
+                    .unwrap()
+                    .status
+                    .is_none()
+            );
             release_b.send(()).unwrap();
             let crate::ExplorationWait::Finished(result) =
                 runtime.await_exploration(&parent, &b).await
@@ -11069,6 +12497,7 @@ mod cov_runtime_private {
             };
             assert_eq!(result.outcome, RunOutcome::Completed);
             assert_eq!(result.text, "answer-b");
+            assert!(!runtime.stop_exploration(&parent, &b));
             let preview = runtime.exploration_preview(&parent, &b).await.unwrap();
             assert_eq!(preview.text, result.text);
             assert_eq!(preview.status, Some(result.status()));
@@ -11168,6 +12597,244 @@ mod cov_runtime_private {
         });
     }
 
+    #[test]
+    fn side_question_enforces_authority_and_refuses_model_gates() {
+        struct GuardedAsideProvider {
+            calls: Arc<AtomicUsize>,
+            revoke: Option<Arc<AtomicBool>>,
+        }
+        impl ProviderPort for GuardedAsideProvider {
+            fn capabilities(&self) -> ProviderCapabilities {
+                NoopProvider.capabilities()
+            }
+
+            fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(live) = &self.revoke {
+                    live.store(false, Ordering::SeqCst);
+                }
+                vec![
+                    ProviderEvent::TextDelta {
+                        item_key: "item".into(),
+                        text: "an aside".into(),
+                    },
+                    ProviderEvent::TurnFinished(
+                        nxa_core::TurnFinished::try_new(
+                            nxa_core::FinishReason::Stop,
+                            Usage::new(Some(2), None, nxa_core::UsageFinality::Final),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ]
+            }
+        }
+        let config = || RuntimeConfig {
+            limits: Limits::m0_test(),
+            policy: Policy::m0_test(),
+            has_approval_handler: false,
+        };
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let session = SessionId::new("sess-aside-gates").unwrap();
+        executor.block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let live = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&live);
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: None,
+                }),
+                Vec::new(),
+            );
+            let runtime = runtime.with_authority(move || flag.load(Ordering::SeqCst));
+            let error = runtime.side_question(&session, "why?").await.unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::PermissionDenied);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let live = Arc::new(AtomicBool::new(true));
+            let flag = Arc::clone(&live);
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: Some(Arc::clone(&live)),
+                }),
+                Vec::new(),
+            );
+            let runtime = runtime.with_authority(move || flag.load(Ordering::SeqCst));
+            let error = runtime.side_question(&session, "why?").await.unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::PermissionDenied);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: None,
+                }),
+                Vec::new(),
+            );
+            let runtime = runtime.with_authority(|| true);
+            let (answer, _) = runtime.side_question(&session, "why?").await.unwrap();
+            assert_eq!(answer, "an aside");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: None,
+                }),
+                Vec::new(),
+            );
+            let hook = RunHook {
+                registration: nxa_core::hooks::HookRegistration::with_default_timeout(
+                    "model-gate",
+                    HookPoint::BeforeModelRequest,
+                    true,
+                )
+                .unwrap(),
+                invoke: Arc::new(|_, _, _, _| {
+                    Box::pin(async { Ok(nxa_core::hooks::HookOutcome::Continue) })
+                }),
+            };
+            let runtime = runtime.with_run_hooks(vec![hook]).unwrap();
+            let error = runtime.side_question(&session, "why?").await.unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::UnsupportedCapability);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn dropping_side_question_cancels_blocked_provider_without_detached_watchdog() {
+        struct BlockingProvider {
+            started: Arc<AtomicBool>,
+            canceled: Arc<AtomicBool>,
+        }
+        impl ProviderPort for BlockingProvider {
+            fn capabilities(&self) -> ProviderCapabilities {
+                NoopProvider.capabilities()
+            }
+
+            fn stream(&self, _: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
+                self.started.store(true, Ordering::SeqCst);
+                while context.check_active().is_ok() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                self.canceled.store(true, Ordering::SeqCst);
+                Vec::new()
+            }
+        }
+        let started = Arc::new(AtomicBool::new(false));
+        let canceled = Arc::new(AtomicBool::new(false));
+        let (runtime, _) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(BlockingProvider {
+                started: Arc::clone(&started),
+                canceled: Arc::clone(&canceled),
+            }),
+            Vec::new(),
+        );
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let session = SessionId::new("sess-aside-cancel").unwrap();
+        executor.block_on(async {
+            let mut future = Box::pin(runtime.side_question(&session, "why?"));
+            tokio::select! {
+                _ = &mut future => panic!("blocked side question completed unexpectedly"),
+                () = async {
+                    while !started.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => {}
+            }
+            drop(future);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !canceled.load(Ordering::SeqCst) || runtime.has_unconfirmed_work().await {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("dropping the future must cancel the provider and clear ownership");
+        });
+    }
+
+    #[test]
+    fn queued_side_question_cancels_before_provider_dispatch() {
+        struct CountingProvider {
+            calls: Arc<AtomicUsize>,
+        }
+        impl ProviderPort for CountingProvider {
+            fn capabilities(&self) -> ProviderCapabilities {
+                NoopProvider.capabilities()
+            }
+
+            fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (runtime, _) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(CountingProvider {
+                calls: Arc::clone(&calls),
+            }),
+            Vec::new(),
+        );
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let session = SessionId::new("sess-aside-queued").unwrap();
+        executor.block_on(async {
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+            let blocker = tokio::task::spawn_blocking(move || {
+                ready_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("blocking worker started");
+            let mut future = Box::pin(runtime.side_question(&session, "why?"));
+            tokio::select! {
+                _ = &mut future => panic!("queued side question completed unexpectedly"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            drop(future);
+            release_tx.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while runtime.has_unconfirmed_work().await {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("queued side-question ownership clears after cancellation");
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        });
+    }
+
     impl ProviderPort for NoopProvider {
         fn capabilities(&self) -> ProviderCapabilities {
             ProviderCapabilities {
@@ -11218,6 +12885,14 @@ mod cov_runtime_private {
 
     fn active_for(run: &RunId) -> ActiveRun {
         ActiveRun {
+            task_hooks: Arc::default(),
+            task_reports: None,
+            model_hooks_present: false,
+            authority: None,
+            constraints: None,
+            observer: None,
+            hook_budget: Default::default(),
+            hook_turns: 0,
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
             summary_context_management: None,
@@ -11281,6 +12956,7 @@ mod cov_runtime_private {
             last_usage: None,
             published_usage: None,
             force_terminal: None,
+            authority_withdrawn: false,
             terminal: None,
             terminal_error: None,
             persistence_error: None,
@@ -12094,6 +13770,11 @@ mod cov_runtime_private {
 
     #[test]
     fn terminal_outcome_slot_for_dispatched_call_becomes_retained_tool_result() {
+        check_terminal_slot(true);
+        check_terminal_slot(false);
+    }
+
+    fn check_terminal_slot(live: bool) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -12108,7 +13789,9 @@ mod cov_runtime_private {
                 Arc::new(NoopProvider),
                 Vec::new(),
             );
+            let runtime = runtime.with_authority(move || live);
             let mut active = context_run();
+            active.authority = runtime.authority.clone();
             let run = active.run.clone();
             let call = ToolCall::new(
                 run.clone(),
@@ -12157,6 +13840,11 @@ mod cov_runtime_private {
                 ModelContextItem::ToolResult { call: retained_call, outcome, .. }
                     if retained_call == call.call()
                         && outcome.effect() == EffectState::Unknown
+                        && outcome.content() == if live {
+                            "tool termination is unconfirmed"
+                        } else {
+                            "tool result withheld after revocation"
+                        }
             )));
             assert!(!state.history_safety_exhausted);
             assert!(context_calls_are_paired(retained));
@@ -13175,6 +14863,14 @@ mod cov_runtime_topup_private {
     fn active_for(run: &RunId) -> ActiveRun {
         let now = StdInstant::now();
         ActiveRun {
+            task_hooks: Arc::default(),
+            task_reports: None,
+            model_hooks_present: false,
+            authority: None,
+            constraints: None,
+            observer: None,
+            hook_budget: Default::default(),
+            hook_turns: 0,
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
             summary_context_management: None,
@@ -13238,6 +14934,7 @@ mod cov_runtime_topup_private {
             last_usage: None,
             published_usage: None,
             force_terminal: None,
+            authority_withdrawn: false,
             terminal: None,
             terminal_error: None,
             persistence_error: None,
@@ -13376,6 +15073,58 @@ mod cov_runtime_topup_private {
             bed.provider.requests.lock().unwrap().len(),
             1,
             "a summary must not replay an exhausted adapter schedule"
+        );
+    }
+
+    #[test]
+    fn after_model_response_hook_denies_before_summary_retry_schedule() {
+        use nxa_core::hooks::{HookFailure, HookRegistration};
+
+        let failure = vec![ProviderEvent::Failed(
+            AgentError::new(
+                ErrorCategory::Timeout,
+                "summary provider timed out",
+                RetryGuidance::RetryAfterBackoff,
+            )
+            .unwrap(),
+        )];
+        let bed = make_bed(
+            Limits::m0_test(),
+            true,
+            vec![failure, stop_turn("must not run")],
+            None,
+            None,
+        );
+        let hook = RunHook {
+            registration: HookRegistration::with_default_timeout(
+                "deny-after-response",
+                HookPoint::AfterModelResponse,
+                true,
+            )
+            .unwrap(),
+            invoke: Arc::new(|_, _, _, review| {
+                assert!(matches!(review, HookReview::Model { failed: true, .. }));
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        let runtime = bed.runtime.clone().with_run_hooks(vec![hook]).unwrap();
+        let run = run_id("summary-response-hook-denial");
+        test_rt().block_on(async {
+            let mut active = active_for(&run);
+            active.pending_compaction = Some(context_compaction::PendingCompaction::test_chunk(
+                "one historical chunk",
+            ));
+            install(&bed, active).await;
+            let terminal = runtime
+                .on_calling_model(&run)
+                .await
+                .expect_err("required response review must stop the retry");
+            assert_eq!(terminal.outcome, RunOutcome::Refused);
+        });
+        assert_eq!(
+            bed.provider.requests.lock().unwrap().len(),
+            1,
+            "denied response review must prevent a second summary attempt"
         );
     }
 
@@ -15194,6 +16943,7 @@ mod cov_runtime_topup_private {
                 approval.clone(),
                 PendingApproval {
                     binding: binding_for(&run, &call, approval, Duration::from_secs(60)),
+                    run_tool: false,
                     directory: None,
                 },
             );
@@ -16726,6 +18476,114 @@ mod cov_runtime_topup_private {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn restored_branch_dispatches_only_retained_exchanges_and_new_input() {
+        use nxa_session::rewind::{RewindRequest, Settlement};
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-fork-{}-{}",
+            std::process::id(),
+            next_incarnation()
+        ));
+        let mut store = nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap();
+        let source = SessionId::new("original").unwrap();
+        let branch = SessionId::new("revised").unwrap();
+        let cp = SessionCheckpoint::new(
+            source.clone(),
+            nxa_core::STORE_FORMAT_REVISION,
+            7,
+            vec![],
+            "profile",
+        )
+        .unwrap();
+        store.initialize_session(&cp).unwrap();
+        let retained = [
+            ModelContextItem::user_text("keep").unwrap(),
+            ModelContextItem::assistant_text("answer", "kept").unwrap(),
+        ];
+        store
+            .append_source_items(&source, &run_id("first"), &retained)
+            .unwrap();
+        store
+            .append_source_items(
+                &source,
+                &run_id("last"),
+                &[
+                    ModelContextItem::user_text("discard").unwrap(),
+                    ModelContextItem::assistant_text("answer", "obsolete").unwrap(),
+                ],
+            )
+            .unwrap();
+        let handle = SessionStoreHandle::new(Box::new(store));
+        assert!(
+            handle
+                .fork_before(
+                    &source,
+                    &branch,
+                    &RewindRequest::new(3, 7, 3, Settlement::Idle)
+                )
+                .is_err()
+        );
+        let draft = handle
+            .fork_before(
+                &source,
+                &branch,
+                &RewindRequest::new(3, 7, 4, Settlement::Idle),
+            )
+            .unwrap();
+        assert_eq!(draft.text, "discard");
+        assert_eq!(handle.last_source_sequence(&source).unwrap(), 4);
+        drop(handle);
+        let provider = Arc::new(ScriptedProvider::new(vec![stop_turn("continued")]));
+        let (runtime, mut streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            vec![],
+            ModelInstructions::default(),
+            Box::new(nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap()),
+        )
+        .unwrap();
+        test_rt().block_on(async {
+            let restored = runtime
+                .restore_before_model_selection(RestoreSessionCommand {
+                    request: RequestId::new("restore-fork").unwrap(),
+                    session: branch.clone(),
+                })
+                .await;
+            assert_eq!(restored.restored_history(), &retained);
+            assert_eq!(provider.call_count(), 0);
+            let reply = runtime
+                .submit(
+                    SubmitCommand::new(
+                        RequestId::new("edited").unwrap(),
+                        branch,
+                        "new input",
+                        "profile",
+                    )
+                    .unwrap(),
+                )
+                .await;
+            assert_eq!(reply.reply(), CommandReply::Accepted);
+            while let Some(event) = streams.control.recv().await {
+                if event.is_terminal() {
+                    break;
+                }
+            }
+        });
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].continuation().is_none());
+        let mut expected = retained.to_vec();
+        expected.push(ModelContextItem::user_text("new input").unwrap());
+        assert_eq!(requests[0].conversation(), expected);
+        drop(runtime);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn runtimes_share_one_serialized_session_store_handle() {
         let directory = std::env::temp_dir().join(format!(
@@ -17372,6 +19230,112 @@ mod cov_runtime_topup_private {
             .await
             .unwrap();
         });
+    }
+
+    #[tokio::test]
+    async fn authority_loss_during_blocked_input_admission_publishes_start_before_refused() {
+        struct AdmissionStore(Gate);
+        impl SessionStore for AdmissionStore {
+            fn list_sessions(
+                &self,
+                _: usize,
+            ) -> Result<Vec<nxa_core::SessionMetadata>, AgentError> {
+                Ok(Vec::new())
+            }
+            fn load_session(&self, _: &SessionId) -> Result<SessionCheckpoint, AgentError> {
+                Err(runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session not found",
+                ))
+            }
+            fn save_checkpoint(&mut self, _: &SessionCheckpoint) -> Result<(), AgentError> {
+                Ok(())
+            }
+            fn initialize_session(&mut self, _: &SessionCheckpoint) -> Result<bool, AgentError> {
+                self.0.wait();
+                Ok(true)
+            }
+            fn append_source_items(
+                &mut self,
+                _: &SessionId,
+                _: &RunId,
+                _: &[ModelContextItem],
+            ) -> Result<u64, AgentError> {
+                Ok(1)
+            }
+            fn record_intent(&mut self, _: &ToolIntentRecord) -> Result<(), AgentError> {
+                Ok(())
+            }
+            fn record_outcome(&mut self, _: &ToolOutcomeRecord) -> Result<(), AgentError> {
+                Ok(())
+            }
+        }
+        let (gate, mut gate_handle) = gate();
+        let (runtime, mut streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            Vec::new(),
+            ModelInstructions::default(),
+            Box::new(AdmissionStore(gate)),
+        )
+        .unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        let check = Arc::clone(&live);
+        let runtime = runtime.with_authority(move || check.load(Ordering::SeqCst));
+        let submitter = runtime.clone();
+        let submitting = tokio::spawn(async move {
+            submitter
+                .submit(
+                    SubmitCommand::new(
+                        RequestId::new("req-admission-authority").unwrap(),
+                        session_id(),
+                        "input",
+                        "profile",
+                    )
+                    .unwrap(),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), gate_handle.entered.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        live.store(false, Ordering::SeqCst);
+        gate_handle.release.send(()).unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(1), submitting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.reply(), CommandReply::Accepted);
+        let mut control = Vec::new();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(2), streams.control.recv())
+                .await
+                .expect("terminal event arrives")
+                .expect("control channel remains open");
+            let finished = matches!(event.payload(), EventPayload::RunFinished(_));
+            if let EventPayload::RunFinished(finished) = event.payload() {
+                assert_eq!(finished.outcome(), RunOutcome::Refused);
+            }
+            control.push(event);
+            if finished {
+                break;
+            }
+        }
+        let started = control
+            .iter()
+            .position(|event| matches!(event.payload(), EventPayload::RunStarted { .. }));
+        let terminal = control
+            .iter()
+            .position(|event| matches!(event.payload(), EventPayload::RunFinished(_)));
+        assert!(
+            started.is_some_and(|index| terminal.is_some_and(|end| index < end)),
+            "accepted run must publish RunStarted before its refusal terminal"
+        );
     }
 
     #[test]

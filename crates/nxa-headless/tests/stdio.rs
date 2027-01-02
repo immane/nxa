@@ -555,6 +555,7 @@ fn handshake_reports_ready_fields_and_history_capability() {
         "approvals",
         "snapshot",
         "steer-v1",
+        "execution-report-v1",
     ] {
         assert!(capabilities.contains(expected), "{capabilities:?}");
     }
@@ -589,6 +590,11 @@ fn handshake_reports_ready_fields_and_history_capability() {
     assert_eq!(
         ready["workspace"]["execution"], "local",
         "ready reports the execution mode"
+    );
+    assert_eq!(
+        ready["execution"],
+        json!({"backend": "none", "permission_mode": null}),
+        "tool-free ready reports the resolved execution"
     );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
@@ -676,6 +682,16 @@ fn usage_errors_exit_two_with_empty_stdout() {
             "local",
         ],
         vec!["--stdio", "--strict-tools", "--strict-tools"],
+        vec!["--stdio", "--permission-mode"],
+        vec!["--stdio", "--permission-mode", "Strict"],
+        vec!["--stdio", "--permission-mode", "auto"],
+        vec![
+            "--stdio",
+            "--permission-mode",
+            "development",
+            "--permission-mode",
+            "development",
+        ],
         vec!["--stdio", "--history", ".", "--history-default"],
         vec!["--stdio", "--history-default", "--history", "."],
     ] {
@@ -860,6 +876,29 @@ fn container_startup_requires_the_feature() {
         &[],
     );
     assert_startup_failure(&output, "container execution is not enabled in this build");
+
+    let settings = TempDir::new("container-feature-default");
+    let base = settings.path.join("base.json");
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"execution":"container"}}}"#,
+    )
+    .expect("base settings write");
+    let output = startup_output(
+        "container-feature-default",
+        &[
+            "--base-config",
+            base.to_str().expect("base path"),
+            "--tools-root",
+            root,
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[],
+    );
+    assert_startup_failure(&output, "container execution is not enabled in this build");
 }
 
 #[cfg(all(unix, feature = "container"))]
@@ -968,6 +1007,57 @@ fn ready_reports_container_execution() {
     child.send_value(&hello(1, 1));
     let ready = child.wait_for_kind("ready", WAIT);
     assert_eq!(ready["workspace"]["execution"], "container");
+    assert_eq!(
+        ready["execution"],
+        json!({"backend": "container", "permission_mode": null}),
+        "container ready reports no local permission mode"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(all(unix, feature = "container"))]
+#[test]
+fn launch_default_container_is_not_downgraded_to_local() {
+    let root = TempDir::new("container-default-ready");
+    let docker = fake_docker(
+        "container-default-ready-docker",
+        &format!("sha256:{}", "c".repeat(64)),
+    );
+    let peer = docker.path.join("backend").canonicalize().unwrap();
+    let path = docker.path.to_str().expect("utf-8 docker path");
+    let root_arg = root.path.to_str().expect("utf-8 root");
+    let settings = TempDir::new("container-default-settings");
+    let base = settings.path.join("base.json");
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"execution":"container"}}}"#,
+    )
+    .expect("base settings write");
+    let mut child = StdioChild::spawn(
+        "container-default-ready",
+        &[
+            "--base-config",
+            base.to_str().expect("base path"),
+            "--tools-root",
+            root_arg,
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[
+            ("PATH", path),
+            ("NXA_CONTAINER_BACKEND", peer.to_str().unwrap()),
+        ],
+    );
+    child.send_value(&hello(1, 1));
+    let ready = child.wait_for_kind("ready", WAIT);
+    assert_eq!(ready["workspace"]["execution"], "container");
+    assert_eq!(
+        ready["execution"],
+        json!({"backend": "container", "permission_mode": null})
+    );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
@@ -5178,6 +5268,32 @@ fn task_session_create_rejects_scripted_strict_and_workspace_less_modes() {
     strict.close_stdin();
     assert_eq!(strict.wait_exit(WAIT).code(), Some(0));
 
+    let mut unrestricted = StdioChild::spawn(
+        "task-reject-unrestricted",
+        &[
+            "--tools-root",
+            workspace_arg,
+            "--permission-mode",
+            "unrestricted",
+        ],
+        &[],
+    );
+    unrestricted.handshake();
+    let rejected = send_reply(
+        &mut unrestricted,
+        "create-unrestricted-tasks",
+        "session.create-tasks",
+        json!({}),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["category"], "unsupported-capability",
+        "{rejected:?}"
+    );
+    assert_eq!(rejected["error"]["code"], "task-views-unavailable");
+    unrestricted.close_stdin();
+    assert_eq!(unrestricted.wait_exit(WAIT).code(), Some(0));
+
     let mut bare = StdioChild::spawn("task-reject-no-root", &[], &[]);
     bare.handshake();
     let rejected = send_reply(
@@ -5674,4 +5790,416 @@ fn stalled_stdout_teardown_reaps_owned_process_group() {
         !process.alive(),
         "stalled stdout teardown must reap owned process groups before exit"
     );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn permission_mode_startup_rejects_conflicts_disabled_tools_and_container() {
+    let workspace = TempDir::new("permission-mode-workspace");
+    let root = workspace.path.to_str().expect("workspace path");
+    let output = startup_output(
+        "permission-mode-no-root",
+        &["--permission-mode", "development"],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_startup_failure(&output, "permission mode requires enabled local tools");
+
+    let output = startup_output(
+        "permission-mode-offline",
+        &[
+            "--tools-root",
+            root,
+            "--permission-mode",
+            "unrestricted",
+            "--network",
+            "disabled",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_startup_failure(
+        &output,
+        "unrestricted permission mode requires enabled tool networking",
+    );
+
+    let output = startup_output(
+        "permission-mode-conflict",
+        &[
+            "--tools-root",
+            root,
+            "--strict-tools",
+            "--permission-mode",
+            "development",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_startup_failure(&output, "permission mode conflicts with strict tools");
+
+    let output = startup_output(
+        "permission-mode-container",
+        &[
+            "--tools-root",
+            root,
+            "--permission-mode",
+            "development",
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[],
+    );
+    assert_startup_failure(
+        &output,
+        "container execution cannot be combined with --permission-mode",
+    );
+
+    let settings_dir = TempDir::new("permission-mode-settings");
+    let base = settings_dir.path.join("base.json");
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"tools":{"permission_mode":"development"}}}"#,
+    )
+    .unwrap();
+    let output = startup_output(
+        "permission-mode-settings-conflict",
+        &[
+            "--base-config",
+            base.to_str().expect("base path"),
+            "--tools-root",
+            root,
+            "--strict-tools",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_startup_failure(&output, "permission mode conflicts with strict tools");
+
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"server_tools":"real"}}}"#,
+    )
+    .unwrap();
+    let output = startup_output(
+        "permission-mode-disabled-tools",
+        &[
+            "--base-config",
+            base.to_str().expect("base path"),
+            "--permission-mode",
+            "development",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_startup_failure(&output, "permission mode requires enabled local tools");
+
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"execution":"container"}}}"#,
+    )
+    .unwrap();
+    let output = startup_output(
+        "permission-mode-configured-container",
+        &[
+            "--base-config",
+            base.to_str().expect("base path"),
+            "--tools-root",
+            root,
+            "--permission-mode",
+            "development",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_startup_failure(&output, "permission mode requires enabled local tools");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn mixed_legacy_strict_active_layers_preserve_default_and_cli_mode_rules() {
+    let workspace = TempDir::new("mixed-strict-workspace");
+    let root = workspace.path.to_str().expect("workspace path");
+    let settings = TempDir::new("mixed-strict-settings");
+    let base = settings.path.join("base.json");
+    let overlay = settings.path.join("overlay.json");
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &overlay,
+        br#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+    )
+    .unwrap();
+    let base = base.to_str().expect("base path");
+    let overlay = overlay.to_str().expect("overlay path");
+
+    for (extra, expected) in [
+        (Vec::new(), "development"),
+        (vec!["--permission-mode", "strict"], "strict"),
+    ] {
+        let mut args = vec![
+            "--base-config",
+            base,
+            "--config-overlay",
+            overlay,
+            "--tools-root",
+            root,
+            "--scripted-provider",
+        ];
+        args.extend(extra);
+        let mut child = StdioChild::spawn("mixed-strict-ready", &args, &[]);
+        child.send_value(&hello(1, 1));
+        let ready = child.wait_for_kind("ready", WAIT);
+        assert_eq!(ready["workspace"]["execution"], "local", "{ready:?}");
+        assert_eq!(
+            ready["execution"],
+            json!({"backend": "local", "permission_mode": expected}),
+            "{ready:?}"
+        );
+        child.close_stdin();
+        assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    }
+
+    for mode in ["development", "unrestricted"] {
+        let output = startup_output(
+            "mixed-strict-conflict",
+            &[
+                "--base-config",
+                base,
+                "--config-overlay",
+                overlay,
+                "--tools-root",
+                root,
+                "--network",
+                "enabled",
+                "--permission-mode",
+                mode,
+            ],
+            &[],
+        );
+        assert_startup_failure(&output, "permission mode conflicts with strict tools");
+    }
+}
+
+#[test]
+fn launch_server_tools_default_does_not_enable_headless_tools() {
+    let settings = TempDir::new("launch-server-tools");
+    let base = settings.path.join("base.json");
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"server_tools":"real"}}}"#,
+    )
+    .expect("base settings write");
+    let mut child = StdioChild::spawn(
+        "server-tools-disabled",
+        &[
+            "--base-config",
+            base.to_str().expect("base path"),
+            "--scripted-provider",
+        ],
+        &[],
+    );
+    child.send_value(&hello(1, 1));
+    let ready = child.wait_for_kind("ready", WAIT);
+    assert_eq!(ready["workspace"]["root"], Value::Null);
+    assert_eq!(ready["workspace"]["execution"], "local");
+    assert_eq!(
+        ready["execution"],
+        json!({"backend": "none", "permission_mode": null})
+    );
+    child.send_value(&request("create-disabled", "session.create", json!({})));
+    let created = child.wait_for_reply("create-disabled", WAIT);
+    assert_eq!(created["reply"], "accepted", "{created:?}");
+    assert_eq!(created["result"]["writable"], false, "{created:?}");
+    assert_eq!(created["result"]["helpers"], false, "{created:?}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn ready_reports_local_permission_modes() {
+    let workspace = TempDir::new("ready-permission-modes");
+    let root = workspace.path.to_str().expect("workspace path");
+    for (extra, expected) in [
+        (Vec::new(), "development"),
+        (vec!["--strict-tools"], "strict"),
+        (vec!["--permission-mode", "strict"], "strict"),
+        (vec!["--permission-mode", "development"], "development"),
+        (vec!["--permission-mode", "unrestricted"], "unrestricted"),
+    ] {
+        let mut args = vec!["--scripted-provider", "--tools-root", root];
+        args.extend(extra);
+        let mut child = StdioChild::spawn("ready-permission", &args, &[]);
+        child.send_value(&hello(1, 1));
+        let ready = child.wait_for_kind("ready", WAIT);
+        assert_eq!(ready["workspace"]["execution"], "local");
+        assert!(ready["workspace"]["root"].as_str().is_some(), "{ready:?}");
+        assert_eq!(
+            ready["execution"],
+            json!({"backend": "local", "permission_mode": expected}),
+            "{ready:?}"
+        );
+        child.close_stdin();
+        assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn unrestricted_permission_mode_runs_native_tools_without_approvals() {
+    let outside = TempDir::new("unrestricted-outside");
+    let outside_file = outside.path.join("outside.txt");
+    let outside_arg = outside_file.to_str().expect("outside path").to_owned();
+    let mock = MockChat::spawn_scripted(move |request| {
+        let tool_results = request["messages"]
+            .as_array()
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter(|message| message["role"] == "tool")
+                    .count()
+            })
+            .unwrap_or(0);
+        match tool_results {
+            0 => tool_call_sse(
+                "write-outside",
+                "host_write",
+                &json!({"path": outside_arg, "content": "outside-written"}),
+            ),
+            1 => tool_call_sse(
+                "exec-native",
+                "host_exec",
+                &json!({"argv": ["/bin/sh", "-c", "printf native-ok"]}),
+            ),
+            _ => text_sse("done"),
+        }
+    });
+    let workspace = TempDir::new("unrestricted-workspace");
+    let config_dir = TempDir::new("unrestricted-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut child = spawn_live_child(
+        "unrestricted-native",
+        &config,
+        &workspace.path,
+        &["--permission-mode", "unrestricted"],
+    );
+    child.handshake();
+    let (session, created) =
+        create_session_with_model(&mut child, "create-unrestricted", "model-a");
+    assert_eq!(created["result"]["writable"], true, "{created:?}");
+    let run = submit(&mut child, "submit-unrestricted", &session, "native");
+    let events = collect_run_events(&mut child, &run);
+    assert!(
+        events
+            .iter()
+            .all(|event| event["payload"]["type"] != "approval-required"),
+        "unrestricted mode must not request approval: {events:?}"
+    );
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|event| event["payload"]["type"] == "tool-finished")
+        .collect();
+    assert_eq!(finished.len(), 2, "{events:?}");
+    assert!(
+        finished
+            .iter()
+            .all(|event| event["payload"]["outcome"]["status"] == "Succeeded"),
+        "{events:?}"
+    );
+    assert_eq!(
+        events.last().expect("terminal")["payload"]["outcome"],
+        "completed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_file).expect("outside file written"),
+        "outside-written"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    let stderr = child.stderr();
+    assert!(
+        stderr.contains("permission_mode=unrestricted"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("SECURITY WARNING: unrestricted native execution"),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn unrestricted_permission_mode_still_denies_read_only_mutations() {
+    let workspace = TempDir::new("unrestricted-readonly-workspace");
+    std::fs::write(workspace.path.join("out.txt"), "before").expect("fixture file");
+    let mock = MockChat::spawn_scripted(|request| {
+        let has_result = request["messages"]
+            .as_array()
+            .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+        if has_result {
+            text_sse("done")
+        } else {
+            tool_call_sse(
+                "write",
+                "host_write",
+                &json!({"path": "out.txt", "content": "changed"}),
+            )
+        }
+    });
+    let config_dir = TempDir::new("unrestricted-readonly-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut child = spawn_live_child(
+        "unrestricted-readonly",
+        &config,
+        &workspace.path,
+        &["--permission-mode", "unrestricted"],
+    );
+    child.handshake();
+    let (session, _) = create_session_with_model(&mut child, "create-readonly", "model-a");
+    child.send_value(&request(
+        "submit-readonly",
+        "submit",
+        json!({
+            "session": session,
+            "request": "req-readonly",
+            "input": "write",
+            "profile": "stdio-test",
+            "read_only": true,
+        }),
+    ));
+    let accepted = child.wait_for_reply("submit-readonly", WAIT);
+    assert_eq!(accepted["reply"], "accepted", "{accepted:?}");
+    let run = accepted["result"]["run"].as_str().expect("run").to_owned();
+    let events = collect_run_events(&mut child, &run);
+    assert!(
+        events
+            .iter()
+            .all(|event| event["payload"]["type"] != "approval-required"),
+        "read-only runs never prompt even under unrestricted mode: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["payload"]["type"] == "tool-finished"
+                && event["payload"]["outcome"]["status"] == "Denied"
+                && event["payload"]["outcome"]["effect"] == "NotStarted"
+        }),
+        "{events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("out.txt")).expect("fixture file"),
+        "before"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }

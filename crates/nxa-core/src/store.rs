@@ -379,6 +379,16 @@ pub trait SessionStore {
     /// Saves a versioned checkpoint.
     fn save_checkpoint(&mut self, checkpoint: &SessionCheckpoint) -> Result<(), AgentError>;
 
+    /// Publish a fresh history branch as one recoverable transaction. Never
+    /// emulate this by appending individual records to a visible session.
+    fn create_branch(
+        &mut self,
+        _checkpoint: &SessionCheckpoint,
+        _records: &[SourceRecord],
+    ) -> Result<(), AgentError> {
+        Err(store_error("atomic history branches are unavailable"))
+    }
+
     /// Creates the initial checkpoint when absent. Returns `true` only when a
     /// new session was created; existing sessions return `false` and are not
     /// implicitly restored by this operation. Stores that do not support

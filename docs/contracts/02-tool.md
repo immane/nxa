@@ -36,6 +36,13 @@ restored and builds without the feature retain their existing schemas and behavi
   budget for that receipt, every terminal snapshot for its run/call
   identities and maximum task ID size, and a non-empty `output` page; lower
   budgets are denied before spawn without widening the caller's normal budget.
+- In a task-enabled session, a trusted host can explicitly transfer a live
+  foreground call by exact session, run and call identity. This is a separate
+  authorization action; no model argument triggers it. Reserve capacity and
+  publish the task before returning the start receipt. Exit, cancellation,
+  expiry or loss of workspace authority can win instead. Preserve the same
+  child, pipe cursors, deadline, sandbox and cleanup owner. A retained receipt
+  reconciles duplicate requests without spawning a process.
 - `task` `list`, `output`, `wait` and `stop` controls are automatic without
   per-call approval only in a live eligible local development session bound to
   the installed session command tools; their scope is `tool:task` and they

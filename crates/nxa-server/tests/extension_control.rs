@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Experimental scoped-control adapter over real HTTP, runtime and loopback
-//! provider. The binary does not install this registry; tests are its only
-//! caller until the security review gate is recorded.
+//! provider. The dedicated peer server uses the same adapter privately;
+//! its loopback listener does not expose these routes.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -239,6 +239,22 @@ fn spawn_configured(
     spawn_configured_with_mode(control, endpoint, store, bindings_dir, limits, false)
 }
 
+fn spawn_with_profiles(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    resolver: Arc<nxa_server::server::ProfileResolver>,
+) -> (u16, PathBuf, PathBuf) {
+    spawn_configured_with_mode_and_profiles(
+        control,
+        endpoint,
+        None,
+        None,
+        None,
+        false,
+        Some(resolver),
+    )
+}
+
 fn spawn_configured_with_mode(
     control: Arc<ExtensionControl>,
     endpoint: &str,
@@ -246,6 +262,26 @@ fn spawn_configured_with_mode(
     bindings_dir: Option<PathBuf>,
     limits: Option<nxa_core::Limits>,
     development: bool,
+) -> (u16, PathBuf, PathBuf) {
+    spawn_configured_with_mode_and_profiles(
+        control,
+        endpoint,
+        store,
+        bindings_dir,
+        limits,
+        development,
+        None,
+    )
+}
+
+fn spawn_configured_with_mode_and_profiles(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    store: Option<nxa_runtime::SessionStoreHandle>,
+    bindings_dir: Option<PathBuf>,
+    limits: Option<nxa_core::Limits>,
+    development: bool,
+    resolver: Option<Arc<nxa_server::server::ProfileResolver>>,
 ) -> (u16, PathBuf, PathBuf) {
     let root = temp("workspace");
     let a = temp("project-a");
@@ -282,6 +318,9 @@ fn spawn_configured_with_mode(
             .expect("session project bindings load");
     }
     server.set_extension_control(control);
+    if let Some(resolver) = resolver {
+        server.set_extension_profiles(resolver);
+    }
     let server = Arc::new(server);
     std::thread::spawn(move || {
         std::mem::forget(runtime);
@@ -591,7 +630,7 @@ fn scoped_observation_streams_allowlisted_events_and_requires_feature() {
     let missing = format!("/extensions/v1/sessions/{session}/runs/missing-run/events");
     assert_eq!(
         extension_request(port, "GET", &missing, &observer, INSTALLATION, None, None,).0,
-        404
+        403
     );
     assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
 }
@@ -785,6 +824,19 @@ fn scoped_queue_steer_usage_and_revocation_match_legacy_effects() {
     );
     assert_eq!(status, 202);
     assert_eq!(replay, queued);
+    let (status, alias) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-op-alias"),
+        Some(queue_body),
+    );
+    assert_eq!(
+        status, 409,
+        "a different operation identity must not alias a queued submission: {alias}"
+    );
     assert_eq!(
         extension_request(
             port,
@@ -886,6 +938,199 @@ fn scoped_queue_steer_usage_and_revocation_match_legacy_effects() {
         .to_owned();
     let latest = wait_bearer_finalized(port, session, &queued_run);
     assert_eq!(latest["outcome"], "completed");
+}
+
+#[test]
+fn scoped_profile_resolver_freezes_queued_scope_against_later_denial() {
+    use nxa_extensions::profiles::{
+        ExternalProfile, ProfileLimits, ProfileSelection, resolve_profile,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::clone(&blocked);
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = arrived_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        }
+        false
+    });
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let resolver_calls = Arc::new(AtomicUsize::new(0));
+    let calls = resolver_calls.clone();
+    let allow = Arc::new(AtomicBool::new(true));
+    let resolver_allow = allow.clone();
+    let host = ProfileLimits {
+        read_only: false,
+        delegate: false,
+        allowed_models: BTreeSet::from(["m".to_owned()]),
+        allowed_tools: BTreeSet::new(),
+    };
+    let caller = host.clone();
+    let resolver: Arc<nxa_server::server::ProfileResolver> =
+        Arc::new(move |view, profile, model| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            if !resolver_allow.load(Ordering::SeqCst)
+                || profile != "extension"
+                || model != "m"
+                || !view.models.iter().any(|allowed| allowed == model)
+            {
+                return None;
+            }
+            resolve_profile(
+                ProfileSelection::External(ExternalProfile {
+                    id: profile.to_owned(),
+                    read_only: true,
+                    delegate: false,
+                    tools: Vec::new(),
+                    model: Some(model.to_owned()),
+                }),
+                &host,
+                &caller,
+                model,
+            )
+            .ok()
+        });
+    let (port, _, _) = spawn_with_profiles(Arc::clone(&control), &base, resolver);
+
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-profile-queue"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-profile-first"),
+        Some(r#"{"input":"first task"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    arrived_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first provider reached");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 1);
+
+    let (status, queued) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-profile-scope"),
+        Some(r#"{"input":"queued task","delivery":"queue","submission_id":"profile-queue"}"#),
+    );
+    assert_eq!(status, 202, "{queued}");
+    assert_eq!(queued["reply"], "queued");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 2);
+
+    // The accepted queue scope retains its resolved profile. A later resolver
+    // denial must not re-resolve or withdraw the already-queued prompt.
+    allow.store(false, Ordering::SeqCst);
+    release_tx.send(()).expect("release first provider");
+    assert!(wait_until(Duration::from_secs(5), || {
+        mock.hits.load(Ordering::SeqCst) == 2
+    }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let queued_run = loop {
+        let (status, inbox) =
+            bearer_request(port, "GET", &format!("/sessions/{session}/inbox"), None);
+        assert_eq!(status, 200, "{inbox}");
+        if let Some(run) = inbox["recent"]
+            .as_array()
+            .expect("recent")
+            .iter()
+            .find(|entry| entry["id"] == "profile-queue")
+            .and_then(|entry| entry["run"].as_str())
+        {
+            break run.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "queued run did not start: {inbox}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        resolver_calls.load(Ordering::SeqCst),
+        2,
+        "queued run must not re-resolve its frozen profile"
+    );
+    let queued_receipt = control
+        .inspect_operation(
+            &OperationScope {
+                principal: "planner".into(),
+                installation: INSTALLATION.into(),
+                generation: 1,
+            },
+            "queue-profile-scope",
+        )
+        .expect("queued receipt");
+    assert_eq!(
+        queued_receipt.state,
+        ReceiptInspection::Finished { status: 202 }
+    );
+    assert_eq!(
+        queued_receipt.correlation.run.as_deref(),
+        Some(queued_run.as_str()),
+        "a queued 202 receipt records its eventually minted run"
+    );
+    assert_eq!(
+        wait_bearer_finalized(port, session, &queued_run)["outcome"],
+        "completed"
+    );
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 2);
+    let (status, replay) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-profile-scope"),
+        Some(r#"{"input":"queued task","delivery":"queue","submission_id":"profile-queue"}"#),
+    );
+    assert_eq!(status, 202, "{replay}");
+    assert_eq!(replay, queued);
+    assert_eq!(
+        resolver_calls.load(Ordering::SeqCst),
+        2,
+        "replaying a recorded operation must not resolve a withdrawn profile"
+    );
+
+    let (status, denied) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-profile-later-denial"),
+        Some(r#"{"input":"later selection"}"#),
+    );
+    assert_eq!(status, 403, "{denied}");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -1155,6 +1400,10 @@ fn assert_scoped_explicit_restore(
     let restored = parse(&raw);
     assert_eq!(restored["session"], saved);
     assert_eq!(restored["restored"], true);
+    assert_eq!(
+        restored["execution"],
+        json!({"backend":"local", "permission_mode":"strict"})
+    );
     let (status, replay) = request_bytes(
         port,
         "POST",
@@ -2504,6 +2753,17 @@ fn restored_session_with_the_same_id_cannot_inherit_extension_ownership() {
         .0,
         403
     );
+    let (status, next_created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-2"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{next_created}");
+    assert_ne!(next_created["session"], json!(session));
     assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
 }
 
@@ -2679,6 +2939,75 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
         403
     );
     assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn scoped_snapshot_and_events_do_not_distinguish_foreign_from_unknown_runs() {
+    let (base, _mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-oracle"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let legacy_runs = format!("/sessions/{session}/runs");
+    let (status, operator) = bearer_request(
+        port,
+        "POST",
+        &legacy_runs,
+        Some(r#"{"input":"operator run","mode":"auto"}"#),
+    );
+    assert_eq!(status, 201, "{operator}");
+    let foreign_run = operator["run"].as_str().expect("operator run");
+    assert_eq!(
+        wait_bearer_finalized(port, session, foreign_run)["outcome"],
+        "completed"
+    );
+
+    let headers = extension_headers(&token, INSTALLATION, None);
+    let foreign_snapshot = format!("/extensions/v1/sessions/{session}/snapshot?run={foreign_run}");
+    let unknown_snapshot = format!("/extensions/v1/sessions/{session}/snapshot?run=missing-run");
+    let foreign_snapshot = request_bytes(port, "GET", &foreign_snapshot, &headers, None);
+    let unknown_snapshot = request_bytes(port, "GET", &unknown_snapshot, &headers, None);
+    assert_eq!(
+        foreign_snapshot.0,
+        403,
+        "{}",
+        String::from_utf8_lossy(&foreign_snapshot.1)
+    );
+    assert_eq!(foreign_snapshot, unknown_snapshot);
+
+    let foreign_events = format!("/extensions/v1/sessions/{session}/runs/{foreign_run}/events");
+    let unknown_events = format!("/extensions/v1/sessions/{session}/runs/missing-run/events");
+    let foreign_events = request_bytes(port, "GET", &foreign_events, &headers, None);
+    let unknown_events = request_bytes(port, "GET", &unknown_events, &headers, None);
+    assert_eq!(
+        foreign_events.0,
+        403,
+        "{}",
+        String::from_utf8_lossy(&foreign_events.1)
+    );
+    assert_eq!(foreign_events, unknown_events);
+    assert_no_secret(&foreign_snapshot.1, &token, INSTALLATION);
+    assert_no_secret(&foreign_events.1, &token, INSTALLATION);
 }
 
 #[test]
@@ -3043,7 +3372,10 @@ fn revoked_scoped_observer_drains_runtime_and_unblocks_follow_up_work() {
     let mut tail = Vec::new();
     stream.read_to_end(&mut tail).expect("scoped stream closes");
     let snapshot = wait_bearer_finalized(port, session, run);
-    assert_eq!(snapshot["outcome"], "completed");
+    // The provider completed after revocation. Retain the operator's
+    // terminal record, but discard the reply before session ingestion.
+    assert_eq!(snapshot["outcome"], "refused", "{snapshot}");
+    assert!(!String::from_utf8_lossy(&tail).contains("run.finished"));
 
     // The disconnected observer no longer consumes the runtime channel. The
     // trusted operator must still be able to start follow-up work once the
@@ -3274,7 +3606,9 @@ fn revocation_while_run_is_in_flight_records_one_admitted_request() {
     );
     release_tx.send(()).expect("release provider");
     let snapshot = wait_bearer_finalized(port, &session, &run);
-    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(snapshot["outcome"], "refused", "{snapshot}");
+    assert_eq!(snapshot["run"], run);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
     assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
@@ -3331,4 +3665,972 @@ fn extension_owned_development_session_has_no_task_views() {
         bearer_request(port, "POST", &format!("{tasks}/t1/stop"), Some("{}")).0,
         403
     );
+}
+
+struct LiveSse {
+    stream: TcpStream,
+    buffered: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+impl LiveSse {
+    fn next_event(&mut self) -> Value {
+        loop {
+            if let Some(index) = self
+                .buffered
+                .windows(2)
+                .position(|window| window == b"\n\n")
+            {
+                let frame: Vec<u8> = self.buffered.drain(..index + 2).collect();
+                for line in String::from_utf8_lossy(&frame[..index]).lines() {
+                    if let Some(payload) = line.strip_prefix("data: ") {
+                        return serde_json::from_str(payload).expect("SSE event is JSON");
+                    }
+                }
+                continue;
+            }
+            let mut chunk = [0u8; 4096];
+            let read = self.stream.read(&mut chunk).expect("reads SSE");
+            assert!(read > 0, "SSE ended before the terminal event");
+            self.raw.extend_from_slice(&chunk[..read]);
+            self.buffered.extend_from_slice(&chunk[..read]);
+        }
+    }
+}
+
+fn open_sse(port: u16, path: &str, headers: &[(String, String)]) -> LiveSse {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("SSE connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("SSE timeout");
+    let mut request = format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("SSE request writes");
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(index) = response.windows(4).position(|window| window == b"\r\n\r\n") {
+            break index;
+        }
+        let read = stream.read(&mut chunk).expect("reads SSE headers");
+        assert!(read > 0, "SSE closed before response headers");
+        response.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&response[..header_end]);
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse().ok())
+        .expect("SSE status");
+    assert_eq!(status, 200, "SSE attach refused: {head}");
+    assert!(
+        head.to_ascii_lowercase().contains("text/event-stream"),
+        "unexpected SSE headers: {head}"
+    );
+    let remainder = response[header_end + 4..].to_vec();
+    LiveSse {
+        stream,
+        raw: remainder.clone(),
+        buffered: remainder,
+    }
+}
+
+fn drain_sse_to_terminal(sse: &mut LiveSse, mut events: Vec<Value>) -> Vec<Value> {
+    loop {
+        let event = sse.next_event();
+        let terminal = event["terminal"].as_bool() == Some(true);
+        events.push(event);
+        if terminal {
+            return events;
+        }
+    }
+}
+
+fn allowed_projection_kind(kind: &str, lifecycle: bool) -> bool {
+    matches!(
+        kind,
+        "run.started" | "usage.updated" | "context.reduced" | "approval.required" | "run.finished"
+    ) || (lifecycle
+        && matches!(
+            kind,
+            "model.started"
+                | "model.finished"
+                | "model.retrying"
+                | "model.discarded"
+                | "tool.started"
+                | "tool.finished"
+                | "task.delivered"
+                | "run.steered"
+        ))
+}
+
+enum ProjectionCase {
+    Ordinary,
+    Lifecycle,
+    Revoke,
+}
+
+fn independent_projection_with_operator_sse(case: ProjectionCase) {
+    use std::sync::atomic::AtomicUsize;
+
+    let lifecycle = matches!(case, ProjectionCase::Lifecycle);
+    let gate = AtomicUsize::new(0);
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = arrived_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        }
+        false
+    });
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let operations: Vec<Operation> = if lifecycle {
+        vec![
+            Operation::SessionCreate,
+            Operation::RunSubmit,
+            Operation::RunObserve,
+            Operation::RunLifecycle,
+        ]
+    } else {
+        all_operations().into_iter().collect()
+    };
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        operations,
+        1,
+        if lifecycle { 2 } else { 1 },
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+
+    let plain_headers = extension_headers(&token, INSTALLATION, None);
+    if lifecycle {
+        let (status, bytes) = request_bytes(
+            port,
+            "GET",
+            "/extensions/v1/capabilities",
+            &plain_headers,
+            None,
+        );
+        let capabilities = parse(&bytes);
+        assert_eq!(status, 200, "{capabilities}");
+        assert!(capabilities.get("independent_observation").is_none());
+        assert!(
+            capabilities["features"]
+                .as_array()
+                .expect("features")
+                .contains(&json!("run.lifecycle.v1"))
+        );
+    }
+
+    let mut independent_headers = plain_headers.clone();
+    independent_headers.push(("x-nxa-observation".to_owned(), "independent-v1".to_owned()));
+    let (status, bytes) = request_bytes(
+        port,
+        "GET",
+        "/extensions/v1/capabilities",
+        &independent_headers,
+        None,
+    );
+    let capabilities = parse(&bytes);
+    assert_eq!(status, 200, "{capabilities}");
+    assert_eq!(
+        capabilities["independent_observation"],
+        json!(true),
+        "{capabilities}"
+    );
+
+    let tag = if lifecycle {
+        "lifecycle"
+    } else {
+        "independent"
+    };
+    let create_op = format!("create-{tag}-observation");
+    let submit_op = format!("submit-{tag}-observation");
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some(create_op.as_str()),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session").to_owned();
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some(submit_op.as_str()),
+        Some(r#"{"input":"private prompt canary"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let run = submitted["run"].as_str().expect("run").to_owned();
+    arrived_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("provider reached");
+
+    let scoped_path = format!("/extensions/v1/sessions/{session}/runs/{run}/events");
+    let mut projection = open_sse(port, &scoped_path, &independent_headers);
+    let first_projection = projection.next_event();
+    assert_eq!(
+        first_projection["kind"], "run.started",
+        "{first_projection}"
+    );
+    assert_eq!(first_projection["cursor"], 0);
+    assert_eq!(first_projection["epoch"], 1);
+    assert_eq!(first_projection["session"], session);
+    assert_eq!(first_projection["run"], run);
+
+    let operator_path = format!("/sessions/{session}/runs/{run}/events");
+    let operator_headers = vec![("authorization".to_owned(), format!("Bearer {BEARER}"))];
+    let mut operator = open_sse(port, &operator_path, &operator_headers);
+    let first_operator = operator.next_event();
+    assert_eq!(first_operator["kind"], "run-started", "{first_operator}");
+
+    if matches!(case, ProjectionCase::Revoke) {
+        assert!(control.revoke(&token));
+        let mut tail = std::mem::take(&mut projection.buffered);
+        projection
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        projection
+            .stream
+            .read_to_end(&mut tail)
+            .expect("revoked subscriber closes before provider release");
+        let tail_text = String::from_utf8_lossy(&tail);
+        assert!(
+            !tail_text.contains("data:"),
+            "unexpected delivery: {tail_text}"
+        );
+        projection.raw.extend_from_slice(&tail);
+        assert_no_secret(&projection.raw, &token, INSTALLATION);
+        release_tx.send(()).expect("release blocked provider");
+        let events = drain_sse_to_terminal(&mut operator, vec![first_operator]);
+        let terminal = events.last().expect("operator terminal");
+        assert_eq!(terminal["kind"], "run-finished");
+        assert_eq!(terminal["terminal"], true);
+        assert_eq!(terminal["detail"]["outcome"], "refused", "{terminal}");
+        for stream in [&projection, &operator] {
+            let text = String::from_utf8_lossy(&stream.raw);
+            assert!(!text.contains("mock says hi"));
+            assert!(!text.contains("private prompt canary"));
+        }
+        assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+        return;
+    }
+
+    release_tx.send(()).expect("release blocked provider");
+    let projection_events = drain_sse_to_terminal(&mut projection, vec![first_projection]);
+    let operator_events = drain_sse_to_terminal(&mut operator, vec![first_operator]);
+
+    let terminal = projection_events.last().expect("projection terminal");
+    assert_eq!(terminal["kind"], "run.finished");
+    assert_eq!(terminal["terminal"], true);
+    assert_eq!(terminal["detail"]["outcome"], "completed");
+    let kinds: Vec<&str> = projection_events
+        .iter()
+        .filter_map(|event| event["kind"].as_str())
+        .collect();
+    if lifecycle {
+        assert!(kinds.contains(&"model.started"), "{projection_events:?}");
+        assert!(kinds.contains(&"model.finished"), "{projection_events:?}");
+    }
+    for (index, event) in projection_events.iter().enumerate() {
+        assert_eq!(event["cursor"], index);
+        assert_eq!(event["session"], session);
+        assert_eq!(event["run"], run);
+        assert_eq!(event["terminal"], index + 1 == projection_events.len());
+        let kind = event["kind"].as_str().expect("projection kind");
+        assert!(
+            allowed_projection_kind(kind, lifecycle),
+            "unexpected projection kind {event}"
+        );
+        if lifecycle
+            && matches!(
+                kind,
+                "model.started" | "model.finished" | "model.retrying" | "model.discarded"
+            )
+        {
+            let detail = event["detail"].as_object().expect("lifecycle detail");
+            assert_eq!(
+                detail.len(),
+                1,
+                "model lifecycle detail must be opaque: {event}"
+            );
+            assert!(
+                detail
+                    .get("turn")
+                    .and_then(Value::as_str)
+                    .is_some_and(|turn| !turn.is_empty()),
+                "missing opaque turn: {event}"
+            );
+        }
+    }
+    let projection_text = String::from_utf8_lossy(&projection.raw);
+    assert!(!projection_text.contains("private prompt canary"));
+    assert!(!projection_text.contains("mock says hi"));
+    assert_no_secret(&projection.raw, &token, INSTALLATION);
+
+    let operator_terminal = operator_events.last().expect("operator terminal");
+    assert_eq!(operator_terminal["kind"], "run-finished");
+    assert_eq!(operator_terminal["terminal"], true);
+    assert_eq!(operator_terminal["detail"]["outcome"], "completed");
+    let operator_text: Vec<&str> = operator_events
+        .iter()
+        .filter(|event| event["kind"] == "assistant-text")
+        .filter_map(|event| event["detail"]["text"].as_str())
+        .collect();
+    assert_eq!(operator_text, ["mock says hi"]);
+    assert!(
+        String::from_utf8_lossy(&operator.raw).contains("mock says hi"),
+        "operator stream omitted full model output"
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    drop(projection);
+    drop(operator);
+    let (status, raw) = request_bytes(port, "GET", &scoped_path, &independent_headers, None);
+    assert_eq!(
+        status,
+        409,
+        "repeated independent observation must be refused: {}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_no_secret(&raw, &token, INSTALLATION);
+
+    if !lifecycle {
+        return;
+    }
+
+    // The lifecycle grant does not enable lifecycle kinds on the legacy scoped
+    // stream; only the independent-v1 opt-in selects that projection.
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-lifecycle-legacy"),
+        Some(r#"{"input":"legacy prompt canary"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let legacy_run = submitted["run"].as_str().expect("legacy run");
+    let legacy_path = format!("/extensions/v1/sessions/{session}/runs/{legacy_run}/events");
+    let mut legacy = open_sse(port, &legacy_path, &plain_headers);
+    let first_legacy = legacy.next_event();
+    assert_eq!(first_legacy["kind"], "run.started");
+    let legacy_events = drain_sse_to_terminal(&mut legacy, vec![first_legacy]);
+    assert_eq!(legacy_events.last().unwrap()["kind"], "run.finished");
+    for event in &legacy_events {
+        assert!(
+            allowed_projection_kind(event["kind"].as_str().unwrap_or_default(), false),
+            "legacy scoped stream exposed lifecycle kind: {event}"
+        );
+    }
+    let legacy_text = String::from_utf8_lossy(&legacy.raw);
+    assert!(!legacy_text.contains("legacy prompt canary"));
+    assert!(!legacy_text.contains("mock says hi"));
+    assert_no_secret(&legacy.raw, &token, INSTALLATION);
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
+    independent_projection_with_operator_sse(ProjectionCase::Ordinary);
+}
+
+#[test]
+fn independent_lifecycle_projection_is_sanitized_and_opt_in() {
+    independent_projection_with_operator_sse(ProjectionCase::Lifecycle);
+}
+
+#[test]
+fn independent_projection_revocation_cuts_subscriber_and_preserves_operator_sse() {
+    independent_projection_with_operator_sse(ProjectionCase::Revoke);
+}
+
+#[test]
+fn scoped_session_listing_and_close_do_not_cross_principals() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let operations = [
+        Operation::SessionCreate,
+        Operation::SessionList,
+        Operation::SessionInspect,
+        Operation::SessionClose,
+    ];
+    let owner = issue_grant(&control, "owner", "project-1", 1, operations, 1, 1, 50_000);
+    let other = issue_grant(&control, "other", "project-1", 1, operations, 1, 1, 50_000);
+    let (port, _, _) = spawn(control, &base);
+    let path = "/extensions/v1/sessions";
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        path,
+        &owner,
+        INSTALLATION,
+        Some("create"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().unwrap();
+    let inspect = format!("{path}/{session}");
+    let close = format!("{inspect}/close");
+    let get = |path: &str, token: &str| {
+        extension_request(port, "GET", path, token, INSTALLATION, None, None)
+    };
+    let end = |token: &str| {
+        extension_request(
+            port,
+            "POST",
+            &close,
+            token,
+            INSTALLATION,
+            Some("close"),
+            Some("{}"),
+        )
+    };
+    assert_eq!(get(path, &owner).1, json!({"sessions":[session]}));
+    assert_eq!(get(path, &other).1, json!({"sessions":[]}));
+    assert_eq!(get(&inspect, &other).0, 403);
+    assert_eq!(end(&other).0, 403);
+    let inspected = get(&inspect, &owner).1;
+    assert_eq!(inspected["read_only"], true);
+    assert_eq!(
+        created["execution"],
+        json!({"backend":"local", "permission_mode":"strict"})
+    );
+    assert_eq!(inspected["execution"], created["execution"]);
+    assert_eq!(end(&owner), (200, json!({"closed":true})));
+    assert_eq!(
+        end(&owner).0,
+        403,
+        "closed target no longer belongs to this grant"
+    );
+    let (status, _) = extension_request(
+        port,
+        "POST",
+        path,
+        &owner,
+        INSTALLATION,
+        Some("create"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(
+        status, 403,
+        "creation replay must not return a closed session"
+    );
+    assert_eq!(get(path, &owner).1, json!({"sessions":[]}));
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn scoped_receipt_lookup_is_separately_authorized_and_disclosure_safe() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let reader = issue_grant(
+        &control,
+        "receipt-planner",
+        "project-1",
+        1,
+        [
+            Operation::SessionCreate,
+            Operation::RunSubmit,
+            Operation::ReceiptRead,
+        ],
+        1,
+        1,
+        50_000,
+    );
+    let no_read = issue_grant(
+        &control,
+        "receipt-no-read",
+        "project-1",
+        1,
+        [Operation::SessionCreate, Operation::RunSubmit],
+        1,
+        1,
+        50_000,
+    );
+    let foreign = issue_grant(
+        &control,
+        "receipt-foreign",
+        "project-2",
+        1,
+        [Operation::ReceiptRead],
+        1,
+        1,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &reader,
+        INSTALLATION,
+        Some("create-receipt-reader"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session").to_owned();
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &format!("/extensions/v1/sessions/{session}/runs"),
+        &reader,
+        INSTALLATION,
+        Some("submit-receipt"),
+        Some(r#"{"input":"private prompt canary"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let run = submitted["run"].as_str().expect("run").to_owned();
+    let snapshot = wait_bearer_finalized(port, &session, &run);
+    assert_eq!(snapshot["outcome"], "completed");
+    let hits = mock.hits.load(Ordering::SeqCst);
+
+    let receipt_path = format!("/extensions/v1/sessions/{session}/receipts/1/submit-receipt");
+    let (status, raw) = request_bytes(
+        port,
+        "GET",
+        &receipt_path,
+        &extension_headers(&reader, INSTALLATION, None),
+        None,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_no_secret(&raw, &reader, INSTALLATION);
+    let text = String::from_utf8_lossy(&raw);
+    assert!(!text.contains("private prompt canary"));
+    assert!(!text.contains("mock says hi"));
+    assert_eq!(
+        parse(&raw),
+        json!({
+            "state": "finished",
+            "status": 201,
+            "correlation": {"session": session, "run": run},
+        })
+    );
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        hits,
+        "receipt lookup must not dispatch"
+    );
+
+    // The same session ID and path are refused when the reader lacks the
+    // separate operation, the grant owns another session, or is another subject.
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &no_read,
+        INSTALLATION,
+        Some("create-receipt-no-read"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let unread_session = created["session"].as_str().expect("session");
+    let unread_path =
+        format!("/extensions/v1/sessions/{unread_session}/receipts/1/create-receipt-no-read");
+    let (status, raw) = request_bytes(
+        port,
+        "GET",
+        &unread_path,
+        &extension_headers(&no_read, INSTALLATION, None),
+        None,
+    );
+    assert_eq!(status, 403);
+    assert_no_secret(&raw, &no_read, INSTALLATION);
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &receipt_path,
+            &extension_headers(&foreign, INSTALLATION, None),
+            None,
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &receipt_path,
+            &extension_headers(&reader, OTHER_INSTALLATION, None),
+            None,
+        )
+        .0,
+        401
+    );
+
+    // Query parameters, non-canonical generations and unknown operations are
+    // refused without touching the receipt or redispatching the run.
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &format!("{receipt_path}?cursor=0"),
+            &extension_headers(&reader, INSTALLATION, None),
+            None,
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &format!("/extensions/v1/sessions/{session}/receipts/01/submit-receipt"),
+            &extension_headers(&reader, INSTALLATION, None),
+            None,
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &format!("/extensions/v1/sessions/{session}/receipts/1/missing-receipt"),
+            &extension_headers(&reader, INSTALLATION, None),
+            None,
+        )
+        .0,
+        409
+    );
+    let mut bearer_headers = extension_headers(&reader, INSTALLATION, None);
+    bearer_headers.push(("authorization".to_owned(), format!("Bearer {BEARER}")));
+    assert_eq!(
+        request_bytes(port, "GET", &receipt_path, &bearer_headers, None).0,
+        403
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), hits);
+}
+
+#[cfg(unix)]
+#[test]
+fn lost_submit_reply_reconnect_receipt_read_does_not_redispatch() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let owner = issue_grant(
+        &control,
+        "lost-reply",
+        "project-1",
+        1,
+        [
+            Operation::SessionCreate,
+            Operation::RunSubmit,
+            Operation::SessionClose,
+        ],
+        1,
+        1,
+        50_000,
+    );
+    let store_root = temp("lost-reply-store").join("sessions");
+    let store = nxa_session::DirectorySessionStore::open_unix(
+        &store_root,
+        nxa_session::UnixStoreMode::Normal,
+    )
+    .expect("session store opens");
+    let store = nxa_runtime::SessionStoreHandle::new(Box::new(store));
+    let (port, _, _) =
+        spawn_with_store_and_bindings(Arc::clone(&control), &base, Some(store.clone()), None);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &owner,
+        INSTALLATION,
+        Some("create-lost-reply"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session").to_owned();
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+
+    // Send the submit and discard the connection without reading its reply.
+    let input = r#"{"input":"lost submit prompt canary"}"#;
+    let headers = extension_headers(&owner, INSTALLATION, Some("submit-lost-reply"));
+    let mut raw = format!("POST {runs} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n");
+    for (name, value) in &headers {
+        raw.push_str(&format!("{name}: {value}\r\n"));
+    }
+    raw.push_str(&format!("content-length: {}\r\n\r\n{input}", input.len()));
+    let mut lost_reply = TcpStream::connect(("127.0.0.1", port)).expect("lost reply connects");
+    lost_reply
+        .write_all(raw.as_bytes())
+        .expect("lost submit written");
+
+    let scope = OperationScope {
+        principal: "lost-reply".into(),
+        installation: INSTALLATION.into(),
+        generation: 1,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let inspected = loop {
+        if let Ok(inspected) = control.inspect_operation(&scope, "submit-lost-reply") {
+            let finished = match &inspected.state {
+                ReceiptInspection::Finished { status: 201 } => true,
+                ReceiptInspection::Finished { status } => {
+                    panic!("lost submit finished with unexpected status {status}");
+                }
+                _ => false,
+            };
+            if finished {
+                break inspected;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "lost submit receipt did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(lost_reply);
+    let lost_run = inspected
+        .correlation
+        .run
+        .as_deref()
+        .expect("lost submit correlated its run")
+        .to_owned();
+    assert_eq!(
+        inspected.correlation.session.as_deref(),
+        Some(session.as_str())
+    );
+    let snapshot = wait_bearer_finalized(port, &session, &lost_run);
+    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let close_path = format!("/extensions/v1/sessions/{session}/close");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut closed_session = false;
+    for attempt in 0..16 {
+        let operation_id = format!("close-lost-reply-{attempt}");
+        let (status, closed) = extension_request(
+            port,
+            "POST",
+            &close_path,
+            &owner,
+            INSTALLATION,
+            Some(operation_id.as_str()),
+            Some("{}"),
+        );
+        if status == 200 {
+            assert_eq!(closed, json!({"closed": true}));
+            closed_session = true;
+            break;
+        }
+        assert_eq!(status, 409, "unexpected close failure: {closed}");
+        assert!(
+            Instant::now() < deadline,
+            "session did not become closeable: {closed}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(closed_session, "session was not closed before reconnect");
+
+    let reader = issue_grant(
+        &control,
+        "lost-reply",
+        "project-1",
+        2,
+        [Operation::SessionRestore, Operation::ReceiptRead],
+        1,
+        1,
+        50_000,
+    );
+    let (reconnected, _, _) =
+        spawn_with_store_and_bindings(Arc::clone(&control), &base, Some(store), None);
+    let restore_path = format!("/extensions/v1/sessions/{session}/restore");
+    let (status, raw) = request_bytes(
+        reconnected,
+        "POST",
+        &restore_path,
+        &extension_headers(&reader, INSTALLATION, Some("reconnect-restore")),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        parse(&raw),
+        json!({
+            "session": session.as_str(),
+            "restored": true,
+            "execution": {"backend": "local", "permission_mode": "strict"},
+        }),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let receipt_path = format!("/extensions/v1/sessions/{session}/receipts/1/submit-lost-reply");
+    let (status, raw) = request_bytes(
+        reconnected,
+        "GET",
+        &receipt_path,
+        &extension_headers(&reader, INSTALLATION, None),
+        None,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_no_secret(&raw, &reader, INSTALLATION);
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        !text.contains(owner.as_str()),
+        "old grant was echoed: {text}"
+    );
+    assert!(!text.contains("lost submit prompt canary"));
+    assert!(!text.contains("mock says hi"));
+    assert_eq!(
+        parse(&raw),
+        json!({
+            "state": "finished",
+            "status": 201,
+            "correlation": {"session": session.as_str(), "run": lost_run.as_str()},
+        })
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let (status, refused) = extension_request(
+        reconnected,
+        "POST",
+        &runs,
+        &owner,
+        INSTALLATION,
+        Some("old-generation-submit"),
+        Some(r#"{"input":"must not dispatch"}"#),
+    );
+    assert_eq!(status, 401, "{refused}");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_before_refuses_stale_selection_and_branches_retained_history() {
+    use nxa_core::{
+        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
+    };
+
+    let directory = temp("fork-before-store");
+    let store_root = directory.join("sessions");
+    let store = nxa_session::DirectorySessionStore::open_unix(
+        &store_root,
+        nxa_session::UnixStoreMode::Normal,
+    )
+    .expect("session store opens");
+    let mut writer = store.for_project("default").expect("project store");
+    let store = nxa_runtime::SessionStoreHandle::new(Box::new(store));
+    let probe = store.clone();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .expect("executor");
+    let mut server = Server::scripted_for_tests(executor.handle().clone());
+    server.set_session_store(store);
+    let token = server.create_session().expect("live session");
+    let session_id = SessionId::new(&token).expect("session id");
+    writer
+        .initialize_session(
+            &SessionCheckpoint::new(
+                session_id.clone(),
+                STORE_FORMAT_REVISION,
+                7,
+                Vec::new(),
+                "extension",
+            )
+            .expect("checkpoint"),
+        )
+        .expect("session initializes");
+    let run = RunId::new("run-fork-before").expect("run id");
+    let history = [
+        ModelContextItem::user_text("keep").expect("prompt"),
+        ModelContextItem::assistant_text("answer", "kept").expect("answer"),
+        ModelContextItem::user_text("edit").expect("prompt"),
+        ModelContextItem::assistant_text("answer-later", "discarded").expect("answer"),
+    ];
+    assert_eq!(
+        writer
+            .append_source_items(&session_id, &run, &history)
+            .expect("history stored"),
+        4
+    );
+    writer.close_session(&session_id);
+    drop(writer);
+    let before = probe
+        .load_source_records(&session_id, 0, 64)
+        .expect("stored source history");
+    assert_eq!(before.len(), 4);
+    assert_eq!(probe.list_sessions(10).expect("listing").len(), 1);
+
+    // The observed revision or head is stale after source advanced to 4.
+    assert!(server.fork_before(&token, 3, 6, 4).is_err());
+    assert!(server.fork_before(&token, 3, 7, 3).is_err());
+    assert_eq!(
+        probe
+            .load_source_records(&session_id, 0, 64)
+            .expect("source history"),
+        before,
+        "stale rewind must not change source history"
+    );
+    assert_eq!(probe.last_source_sequence(&session_id).expect("head"), 4);
+    assert_eq!(probe.list_sessions(10).expect("listing").len(), 1);
+
+    let (branch, draft) = server
+        .fork_before(&token, 3, 7, 4)
+        .unwrap_or_else(|error| panic!("branch refused: {}", error.message()));
+    assert_ne!(branch, token);
+    assert_eq!(draft.text, "edit");
+    assert!(draft.images.is_empty());
+    assert_eq!(
+        probe
+            .load_source_records(&session_id, 0, 64)
+            .expect("source history"),
+        before,
+        "branching must not change source history"
+    );
+    assert_eq!(probe.last_source_sequence(&session_id).expect("head"), 4);
+    let branch_id = SessionId::new(&branch).expect("branch id");
+    assert!(
+        probe
+            .saved_identity(&branch_id)
+            .expect("identity lookup")
+            .is_some_and(|(project, _, _)| project == "default"),
+        "branch is persisted in the source project"
+    );
+    let retained = probe
+        .load_source_records(&branch_id, 0, 64)
+        .expect("branch history");
+    assert_eq!(retained.len(), 2);
+    assert_eq!(retained[0].session(), &branch_id);
+    assert_eq!(retained[0].sequence(), 1);
+    assert_eq!(retained[0].item(), before[0].item());
+    assert_eq!(retained[1].session(), &branch_id);
+    assert_eq!(retained[1].sequence(), 2);
+    assert_eq!(retained[1].item(), before[1].item());
+    assert_eq!(probe.list_sessions(10).expect("listing").len(), 2);
+
+    drop(probe);
+    drop(server);
+    drop(executor);
+    let _ = std::fs::remove_dir_all(directory);
 }

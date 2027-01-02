@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "name": "provider-fail",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "provider",
+      "principal": "failing-provider",
+      "installation": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "epoch": 61,
+      "capabilities": ["provider.stream.v1"],
+      "ports": {"provider": {"id": "broker", "model": "m"}},
+      "behavior": {
+        "turns": [
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {
+                  "type": "failed",
+                  "error": {"category": "rate-limited", "retry": "retry_after_backoff", "message": "PROVIDER_FAILURE_MARKER upstream busy"}
+                }
+              ]
+            }]
+          }
+        ]
+      }
+    }
+  ]
+}

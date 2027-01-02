@@ -8,6 +8,13 @@
 //! profile and never installs this control plane).
 #![forbid(unsafe_code)]
 
+pub mod contribution;
 pub mod control;
+pub mod decision;
+pub mod dynamic_tools;
+pub mod execution_domain;
+pub use nxa_core::hooks;
 pub mod observation;
+pub mod profiles;
 pub mod protocol;
+pub mod trusted_models;

@@ -1,0 +1,49 @@
+{
+  "v": 1,
+  "name": "composition-revoked",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "provider",
+      "principal": "provider-peer",
+      "installation": "1111111111111111111111111111111111111111111111111111111111111111",
+      "epoch": 1,
+      "capabilities": ["provider.stream.v1"],
+      "ports": {"provider": {"id": "broker", "model": "m"}},
+      "behavior": {
+        "turns": [
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {"type": "text_delta", "item_key": "answer", "text": "done"},
+                {
+                  "type": "turn_finished", "reason": "stop",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          }
+        ]
+      }
+    },
+    {
+      "role": "composition",
+      "principal": "review-peer",
+      "installation": "5555555555555555555555555555555555555555555555555555555555555555",
+      "epoch": 5,
+      "capabilities": ["review.result.v1"],
+      "behavior": {
+        "reviews": [{"action": "continue"}]
+      }
+    }
+  ]
+}

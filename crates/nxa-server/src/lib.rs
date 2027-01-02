@@ -168,6 +168,8 @@
 mod attachments;
 mod auth;
 pub mod cli;
+pub mod contributions;
+pub mod decision;
 pub mod http;
 pub mod json;
 mod logging;

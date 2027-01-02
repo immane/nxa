@@ -1,0 +1,61 @@
+{
+  "v": 1,
+  "name": "runtime",
+  "provider": "mock",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "controller",
+      "principal": "client",
+      "installation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "epoch": 11,
+      "capabilities": [
+        "session.create.v1", "session.inspect.v1", "session.list.v1",
+        "session.history.v1", "history.rewind.v1", "run.submit.v1",
+        "run.snapshot.v1", "run.observe.v1", "run.lifecycle.v1",
+        "receipt.read.v1", "session.close.v1"
+      ],
+      "optional": ["future.v1"],
+      "expect_execution": {"backend": "local", "permission_mode": "strict"},
+      "behavior": {
+        "scenario": "control",
+        "provider": "mock",
+        "model": "m",
+        "input": "test message",
+        "profile": "review",
+        "forbidden_text": ["test message", "private answer"],
+        "expect_empty_list": true,
+        "probe_unnegotiated": true
+      }
+    },
+    {
+      "role": "composition",
+      "principal": "advisor",
+      "installation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "epoch": 12,
+      "capabilities": [
+        "profile.constraints.v1", "context.read.v1", "context.contribute.v1",
+        "skill.contribute.v1", "review.result.v1"
+      ],
+      "forbid_body": ["test message", "private answer"],
+      "behavior": {
+        "profile": {"read_only": true, "delegate": false, "tools": [], "model": "m"},
+        "context_read": [{
+          "kind": "memory", "key": "reference-memory", "revision": 1,
+          "content": "Reference memory context.", "priority": 5, "expires_in_ms": 60000
+        }],
+        "context_contribute": [{
+          "kind": "document", "key": "reference-document", "revision": 1,
+          "content": "Reference contributed context.", "priority": 1, "expires_in_ms": 60000
+        }],
+        "skill": {
+          "instructions": "Follow the reference host review instructions.",
+          "skill": {"id": "user:reference", "body": "Check the deterministic fixture."},
+          "expires_in_ms": 300000
+        },
+        "reviews": [{"action": "continue"}]
+      }
+    }
+  ]
+}

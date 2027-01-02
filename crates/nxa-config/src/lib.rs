@@ -93,9 +93,9 @@ pub use model::{
     MODE_PLAN, ModelEntry, ProtocolKind, ProviderProfile, SummaryModelSelection, UserConfig,
 };
 pub use settings::{
-    EffectiveSettings, ExecutionMode, LaunchSettings, ProviderSettings, ServerSettings,
-    ServerToolsMode, SettingsProfile, ToolsSettings, default_base_path, load_settings,
-    parse_tool_network, settings_json,
+    EffectiveSettings, ExecutionMode, LaunchSettings, PermissionMode, ProviderSettings,
+    ServerSettings, ServerToolsMode, SettingsProfile, ToolsSettings, default_base_path,
+    load_settings, parse_tool_network, settings_json, settings_json_with_execution,
 };
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use store::WindowsConfigStore;

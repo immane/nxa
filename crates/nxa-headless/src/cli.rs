@@ -75,6 +75,28 @@ fn dispatch(
     #[cfg(any(test, feature = "testing"))] fixtures: bool,
 ) -> ExitCode {
     let mut raw_args = args.into_iter().peekable();
+    #[cfg(unix)]
+    if raw_args
+        .peek()
+        .is_some_and(|arg| arg == "--peer-stdio" || arg == "--peer-history")
+    {
+        let history = raw_args.next().is_some_and(|arg| arg == "--peer-history");
+        let binding = if history {
+            let Some(binding) = crate::peer::HistoryBinding::parse(raw_args) else {
+                return ExitCode::from(2);
+            };
+            Some(binding)
+        } else if raw_args.next().is_none() {
+            None
+        } else {
+            return ExitCode::from(2);
+        };
+        return ExitCode::from(if crate::peer::serve(binding).is_ok() {
+            0
+        } else {
+            3
+        });
+    }
     let stdio = raw_args
         .peek()
         .is_some_and(|arg| arg == std::ffi::OsStr::new("--stdio"));

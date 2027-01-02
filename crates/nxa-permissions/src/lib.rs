@@ -294,6 +294,79 @@ impl DirectoryPolicy {
     }
 }
 
+/// Explicit host-selected path boundary for Unrestricted file tools. Unlike
+/// [`DirectoryPolicy`], it has no temporary allowlist or protected-path filter:
+/// absolute paths and project-relative paths may resolve to any OS-accessible
+/// location. Runtime policy must use this same resolver to produce the exact
+/// `path:<canonical>` scope checked by the adapter.
+#[derive(Clone, Debug)]
+pub struct UnrestrictedFilePolicy {
+    root: PathBuf,
+}
+
+impl UnrestrictedFilePolicy {
+    pub fn new(root: &Path) -> Result<Self, &'static str> {
+        let root = root
+            .canonicalize()
+            .map_err(|_| "unrestricted root is invalid")?;
+        if !root.is_dir() || root.to_str().is_none() {
+            return Err("unrestricted root is invalid");
+        }
+        Ok(Self { root })
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Resolves existing targets through symlinks and new targets through
+    /// their canonical parent. No project, temporary or protected check is
+    /// applied; OS permissions remain authoritative at the actual open.
+    pub fn resolve(&self, raw: &str) -> Result<PathBuf, &'static str> {
+        if raw.is_empty() || raw.contains('\0') {
+            return Err("tool path is invalid");
+        }
+        let raw = Path::new(raw);
+        let joined = if raw.is_absolute() {
+            raw.to_owned()
+        } else {
+            self.root.join(raw)
+        };
+        let path = match joined.canonicalize() {
+            Ok(path) => path,
+            Err(_) => {
+                if joined.symlink_metadata().is_ok() {
+                    return Err("tool path cannot be resolved");
+                }
+                let name = joined.file_name().ok_or("tool path cannot be resolved")?;
+                let parent = joined
+                    .parent()
+                    .ok_or("tool path cannot be resolved")?
+                    .canonicalize()
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            "parent directory does not exist"
+                        } else {
+                            "tool path cannot be resolved"
+                        }
+                    })?;
+                parent.join(name)
+            }
+        };
+        if path.to_str().is_none() {
+            return Err("tool path must be UTF-8");
+        }
+        Ok(path)
+    }
+
+    /// Exact policy scope for a file operation: `path:<canonical target>`.
+    pub fn scope(&self, raw: &str) -> Result<String, &'static str> {
+        let path = self.resolve(raw)?;
+        file_scope(&path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

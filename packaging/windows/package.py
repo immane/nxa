@@ -2,12 +2,14 @@
 """Package a staged Windows x64 launcher and multicall CLI as a portable ZIP."""
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
 from pathlib import Path
 import re
 import struct
+import tarfile
 import tomllib
 import zipfile
 
@@ -106,6 +108,65 @@ def create_archive(root, binary_dir, destination, revision, build_inputs=None):
         archive.write(data)
     with checksum.open("x", encoding="ascii", newline="\n") as sidecar:
         sidecar.write(f"{hashlib.sha256(data).hexdigest()}  {output.name}\n")
+    return output
+
+
+def create_minimal_archive(root, binary, destination, revision, build_inputs=None):
+    """Package the console-only minimal variant as a deterministic tar.gz."""
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("expected the full Git revision from the Windows build")
+    manifest_path = root / "crates/nxa-cli/Cargo.toml"
+    version = tomllib.loads(manifest_path.read_text(encoding="utf-8"))["package"]["version"]
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:[-+][0-9A-Za-z.+-]+)?", version):
+        raise ValueError("invalid nxa-cli release version")
+
+    name = f"nxa-{version}-{TARGET}-minimal"
+    output = destination / f"{name}.tar.gz"
+    checksum = Path(str(output) + ".sha256")
+    for path in (output, checksum):
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"release output already exists: {path}")
+
+    files = {
+        "nxa-cli.exe": read_image(binary, subsystem=3),
+        "LICENSE": (root / "LICENSE").read_bytes(),
+    }
+    manifest = {
+        "schema": "nxa.release/3",
+        "version": version,
+        "target": TARGET,
+        "variant": "minimal",
+        "system": "Windows",
+        "machine": "AMD64",
+        "build_revision": revision,
+        "files": {
+            leaf: {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "mode": "0755" if leaf == "nxa-cli.exe" else "0644",
+            }
+            for leaf, data in sorted(files.items())
+        },
+    }
+    if build_inputs is not None:
+        manifest["build"] = build_inputs
+    files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+
+    destination.mkdir(parents=True, exist_ok=True)
+    with output.open("xb") as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0, compresslevel=9) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                for leaf, data in sorted(files.items()):
+                    entry = tarfile.TarInfo(f"{name}/{leaf}")
+                    entry.size = len(data)
+                    entry.mode = 0o755 if leaf == "nxa-cli.exe" else 0o644
+                    entry.mtime = 0
+                    entry.uid = entry.gid = 0
+                    entry.uname = entry.gname = ""
+                    archive.addfile(entry, io.BytesIO(data))
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    with checksum.open("x", encoding="ascii", newline="\n") as sidecar:
+        sidecar.write(f"{digest}  {output.name}\n")
     return output
 
 

@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
@@ -179,16 +178,9 @@ class StdioProtocolTests(unittest.TestCase):
     def test_with_session_runs_and_cleans_up(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             temp_path = Path(temp)
-            wrapper = temp_path / "fake-nxa"
-            wrapper.write_text(
-                f"#!{sys.executable}\n"
-                "import runpy\n"
-                f"runpy.run_path({str(FAKE_CHILD)!r}, run_name='__main__')\n"
-            )
-            wrapper.chmod(0o755)
             state = temp_path / "state.txt"
             launch = Launch(
-                binary=str(wrapper),
+                binary=str(FAKE_CHILD),
                 config=str(temp_path / "config.json"),
                 model="events-first",
                 root=str(temp_path / "workspace"),
@@ -224,18 +216,11 @@ class StdioProtocolTests(unittest.TestCase):
     def test_with_session_fails_closed_and_reaps_child(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             temp_path = Path(temp)
-            wrapper = temp_path / "fake-nxa"
-            wrapper.write_text(
-                f"#!{sys.executable}\n"
-                "import runpy\n"
-                f"runpy.run_path({str(FAKE_CHILD)!r}, run_name='__main__')\n"
-            )
-            wrapper.chmod(0o755)
             state = temp_path / "state.txt"
 
             def launch(model: str) -> Launch:
                 return Launch(
-                    binary=str(wrapper),
+                    binary=str(FAKE_CHILD),
                     config=str(temp_path / "config.json"),
                     model=model,
                     root=str(temp_path / "workspace"),
@@ -286,13 +271,6 @@ class StdioProtocolTests(unittest.TestCase):
     def test_late_model_ready_is_compatible_without_implicit_helper_or_edit_grants(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             temp_path = Path(temp)
-            wrapper = temp_path / "fake-nxa"
-            wrapper.write_text(
-                f"#!{sys.executable}\n"
-                "import runpy\n"
-                f"runpy.run_path({str(FAKE_CHILD)!r}, run_name='__main__')\n"
-            )
-            wrapper.chmod(0o755)
             log = temp_path / "requests.jsonl"
 
             def run_case(
@@ -303,7 +281,7 @@ class StdioProtocolTests(unittest.TestCase):
                 log.unlink(missing_ok=True)
                 env = {"FAKE_CHILD_LOG": str(log), "FAKE_CHILD_MODE": mode}
                 launch = Launch(
-                    binary=str(wrapper),
+                    binary=str(FAKE_CHILD),
                     config=str(temp_path / "config.json"),
                     model=model,
                     root=str(temp_path / "workspace"),

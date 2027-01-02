@@ -22,6 +22,7 @@ pub const MAX_SCOPE_BYTES: usize = 128 * 1024;
 pub const MAX_RECEIPT_BYTES: usize = MAX_SCOPE_BYTES;
 pub const MAX_SCOPES: usize = 32;
 pub const MAX_FLOORS: usize = 128;
+pub const MAX_GRANT_RUNS: u32 = 128;
 pub const MAX_LEDGER_BYTES: usize = 1024 * 1024;
 pub const MAX_NORMALIZED_BYTES: usize = 128 * 1024;
 /// Reserved headroom for a pending receipt's complete correlation IDs and a
@@ -40,26 +41,40 @@ static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Operation {
     SessionCreate,
+    SessionList,
+    SessionInspect,
+    SessionHistory,
+    HistoryRewind,
+    SessionClose,
     RunSubmit,
     RunCancel,
     RunSnapshot,
     RunObserve,
+    RunLifecycle,
     QueueAdd,
     RunSteer,
     SessionRestore,
+    ReceiptRead,
 }
 
 impl Operation {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "session.create" => Some(Self::SessionCreate),
+            "session.list" => Some(Self::SessionList),
+            "session.inspect" => Some(Self::SessionInspect),
+            "session.history" => Some(Self::SessionHistory),
+            "history.rewind" => Some(Self::HistoryRewind),
+            "session.close" => Some(Self::SessionClose),
             "run.submit" => Some(Self::RunSubmit),
             "run.cancel" => Some(Self::RunCancel),
             "run.snapshot" => Some(Self::RunSnapshot),
             "run.observe" => Some(Self::RunObserve),
+            "run.lifecycle.v1" => Some(Self::RunLifecycle),
             "queue.add" => Some(Self::QueueAdd),
             "run.steer" => Some(Self::RunSteer),
             "session.restore" => Some(Self::SessionRestore),
+            "receipt.read" => Some(Self::ReceiptRead),
             _ => None,
         }
     }
@@ -67,13 +82,20 @@ impl Operation {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SessionCreate => "session.create",
+            Self::SessionList => "session.list",
+            Self::SessionInspect => "session.inspect",
+            Self::SessionHistory => "session.history",
+            Self::HistoryRewind => "history.rewind",
+            Self::SessionClose => "session.close",
             Self::RunSubmit => "run.submit",
             Self::RunCancel => "run.cancel",
             Self::RunSnapshot => "run.snapshot",
             Self::RunObserve => "run.observe",
+            Self::RunLifecycle => "run.lifecycle.v1",
             Self::QueueAdd => "queue.add",
             Self::RunSteer => "run.steer",
             Self::SessionRestore => "session.restore",
+            Self::ReceiptRead => "receipt.read",
         }
     }
 }
@@ -233,6 +255,9 @@ enum ReceiptState {
 
 #[derive(Clone, Debug)]
 struct Receipt {
+    // Process-local proof, never reconstructed from a durable session ID.
+    live_target: Option<Arc<()>>,
+    live_operation: Option<Operation>,
     operation_id: String,
     digest: [u8; 32],
     created_ms: u64,
@@ -254,6 +279,22 @@ fn receipt_base_bytes(
     operation_id.len() + digest.len() + correlation_bytes(correlation) + 96
 }
 
+fn finished_receipt_bytes(
+    operation_id: &str,
+    digest: &[u8; 32],
+    correlation: &OperationCorrelation,
+    status: u16,
+    body: usize,
+) -> usize {
+    receipt_base_bytes(operation_id, digest, correlation)
+        .saturating_add(body)
+        .saturating_add(if status == 202 && correlation.run.is_none() {
+            RECEIPT_CORRELATION_RESERVE.saturating_sub(correlation_bytes(correlation))
+        } else {
+            0
+        })
+}
+
 fn receipt_bytes_for(
     operation_id: &str,
     digest: &[u8; 32],
@@ -267,7 +308,9 @@ fn receipt_bytes_for(
                 RECEIPT_CORRELATION_RESERVE.saturating_sub(correlation_bytes(correlation)),
             )
             .saturating_add(RECEIPT_RESPONSE_RESERVE),
-        ReceiptState::Finished { body, .. } => base.saturating_add(body.len()),
+        ReceiptState::Finished { status, body } => {
+            finished_receipt_bytes(operation_id, digest, correlation, *status, body.len())
+        }
         ReceiptState::Interrupted | ReceiptState::Reconciled { .. } => base,
     }
 }
@@ -286,7 +329,10 @@ impl Receipt {
 struct Grant {
     spec: GrantSpec,
     revoked: bool,
-    sessions: BTreeSet<String>,
+    // Each bind gets a fresh identity so handles from a released binding
+    // cannot match a replacement that reuses the same session ID.
+    // Grant validation caps this unordered list at 32 bindings.
+    sessions: Vec<(String, Arc<()>)>,
     accepted_runs: u32,
     reserved_runs: u32,
 }
@@ -314,12 +360,33 @@ impl Grant {
     fn scope(&self) -> OperationScope {
         OperationScope::from_spec(&self.spec)
     }
+
+    fn session_identity(&self, session: &str) -> Option<&Arc<()>> {
+        self.sessions
+            .iter()
+            .find(|(id, _)| id == session)
+            .map(|(_, identity)| identity)
+    }
+
+    fn session_matches(&self, session: &str, identity: &Arc<()>) -> bool {
+        self.session_identity(session)
+            .is_some_and(|bound| Arc::ptr_eq(bound, identity))
+    }
+
+    fn unbind(&mut self, session: &str) {
+        if let Some(index) = self.sessions.iter().position(|(id, _)| id == session) {
+            self.sessions.swap_remove(index);
+        }
+    }
 }
 
 struct ScopeLedger {
     spec: GrantSpec,
     receipts: Vec<Receipt>,
     expired_operations: ExpiredOperations,
+    // The durable replay filter can have false positives and carries no
+    // session identity. It cannot authorize a scoped disclosure.
+    recent_expirations: std::collections::VecDeque<(String, String)>,
 }
 
 impl ScopeLedger {
@@ -328,6 +395,7 @@ impl ScopeLedger {
             spec,
             receipts: Vec::new(),
             expired_operations: ExpiredOperations::default(),
+            recent_expirations: Default::default(),
         }
     }
 
@@ -345,6 +413,13 @@ impl ScopeLedger {
                 });
             if expired {
                 self.expired_operations.mark(&receipt.operation_id);
+                if let Some(session) = receipt.correlation.session {
+                    if self.recent_expirations.len() == MAX_RECEIPTS {
+                        self.recent_expirations.pop_front();
+                    }
+                    self.recent_expirations
+                        .push_back((session, receipt.operation_id));
+                }
                 changed = true;
             } else {
                 retained.push(receipt);
@@ -449,6 +524,15 @@ pub struct OperationInspection {
     pub created_ms: u64,
     pub resolved_ms: Option<u64>,
     pub correlation: OperationCorrelation,
+}
+
+/// Separately authorized receipt disposition for reconnect. It never carries
+/// the original response body, normalized request, credentials or host-only
+/// reconciliation authority. Expired entries omit correlation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptRead {
+    pub state: ReceiptInspection,
+    pub correlation: Option<OperationCorrelation>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -562,6 +646,25 @@ impl ExtensionControl {
         self.inner.lock().expect("control lockable").now_ms
     }
 
+    /// Bind a fresh generation to one authenticated host transport. The
+    /// transport owns this handle and must drop it on disconnect. Never
+    /// select a handle by a connection ID supplied in an incoming frame.
+    pub fn issue_connection(
+        self: &Arc<Self>,
+        spec: GrantSpec,
+    ) -> Result<ConnectionGrant, ControlError> {
+        // Keep public correlation IDs outside the hexadecimal bearer namespace.
+        let connection = format!("peer-{}", &random_token()?[..32]);
+        let installation = spec.installation.clone();
+        let token = self.issue(spec)?;
+        Ok(ConnectionGrant {
+            control: self.clone(),
+            connection,
+            installation,
+            token,
+        })
+    }
+
     /// Issue an opaque grant token at the current logical clock. Only the
     /// trusted host can call this. Floors and scope metadata commit before a
     /// token is returned in durable mode.
@@ -598,7 +701,7 @@ impl ExtensionControl {
             Grant {
                 spec,
                 revoked: false,
-                sessions: BTreeSet::new(),
+                sessions: Vec::new(),
                 accepted_runs: 0,
                 reserved_runs: 0,
             },
@@ -720,6 +823,93 @@ impl ExtensionControl {
             });
         }
         Err(ControlError::Conflict)
+    }
+
+    /// Host-only eventual run correlation for an accepted queued prompt.
+    /// The host binds the admitted `OperationScope` while the receipt is
+    /// pending or finished `202`, so revocation or expiry after the runtime
+    /// accepted the run cannot lose its identity. A different run conflicts.
+    pub fn correlate_queued_run(
+        &self,
+        scope: &OperationScope,
+        operation_id: &str,
+        run: &str,
+    ) -> Result<(), ControlError> {
+        if !valid_id(operation_id) || !valid_id(run) {
+            return Err(ControlError::Invalid);
+        }
+        let update = OperationCorrelation {
+            session: None,
+            run: Some(run.to_owned()),
+        };
+        validate_correlation(&update)?;
+        let mut inner = self.inner.lock().expect("control lockable");
+        inner.ensure_available()?;
+        let scope_key = scope.clone();
+        let other_scope_bytes: usize = inner
+            .scopes
+            .iter()
+            .filter(|(key, _)| **key != scope_key)
+            .map(|(_, scope)| scope.receipt_bytes())
+            .sum();
+        let merged = {
+            let scope = inner.scopes.get(&scope_key).ok_or(ControlError::Conflict)?;
+            let receipt = scope
+                .receipts
+                .iter()
+                .find(|receipt| receipt.operation_id == operation_id)
+                .ok_or(ControlError::Conflict)?;
+            let eligible = matches!(receipt.state, ReceiptState::Pending)
+                || matches!(receipt.state, ReceiptState::Finished { status: 202, .. });
+            if !eligible || receipt.live_operation != Some(Operation::QueueAdd) {
+                return Err(ControlError::Conflict);
+            }
+            let mut merged = receipt.correlation.clone();
+            merge_correlation(&mut merged, &update)?;
+            let old_receipt_bytes = receipt.receipt_bytes();
+            let new_receipt_bytes = receipt_bytes_for(
+                &receipt.operation_id,
+                &receipt.digest,
+                &merged,
+                &receipt.state,
+            );
+            let projected_scope = scope
+                .receipt_bytes()
+                .saturating_sub(old_receipt_bytes)
+                .saturating_add(new_receipt_bytes);
+            if projected_scope > MAX_RECEIPT_BYTES
+                || other_scope_bytes.saturating_add(projected_scope) > MAX_LEDGER_BYTES
+            {
+                return Err(ControlError::Limit);
+            }
+            merged
+        };
+        let prior_correlation = {
+            let scope = inner
+                .scopes
+                .get_mut(&scope_key)
+                .ok_or(ControlError::Conflict)?;
+            let receipt = scope
+                .receipts
+                .iter_mut()
+                .find(|receipt| receipt.operation_id == operation_id)
+                .ok_or(ControlError::Conflict)?;
+            let prior_correlation = receipt.correlation.clone();
+            receipt.correlation = merged;
+            prior_correlation
+        };
+        if let Err(error) = inner.commit() {
+            if let Some(scope) = inner.scopes.get_mut(&scope_key)
+                && let Some(receipt) = scope
+                    .receipts
+                    .iter_mut()
+                    .find(|receipt| receipt.operation_id == operation_id)
+            {
+                receipt.correlation = prior_correlation;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Host-only reconciliation of one interrupted entry. Reconciliation never
@@ -881,6 +1071,40 @@ impl ExtensionControl {
         operation: Operation,
         session: &str,
     ) -> Result<GrantView, ControlError> {
+        self.insert_session(token, installation, operation, session)
+            .map(|(view, ..)| view)
+    }
+
+    /// Reserve a host session and own only this incarnation's quota. Failed
+    /// construction and final reclamation both refund through the same Drop.
+    pub fn lease_session(
+        self: &Arc<Self>,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        session: &str,
+    ) -> Result<SessionLease, ControlError> {
+        let (view, identity, expires_ms) =
+            self.insert_session(token, installation, operation, session)?;
+        Ok(SessionLease(ScopedSession {
+            control: self.clone(),
+            token: token.to_owned(),
+            installation: installation.to_owned(),
+            operation,
+            session: session.to_owned(),
+            identity,
+            generation: view.generation,
+            expires_ms,
+        }))
+    }
+
+    fn insert_session(
+        &self,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        session: &str,
+    ) -> Result<(GrantView, Arc<()>, u64), ControlError> {
         if !matches!(
             operation,
             Operation::SessionCreate | Operation::SessionRestore
@@ -895,17 +1119,18 @@ impl ExtensionControl {
         if grant.sessions.len() >= grant.spec.max_sessions as usize {
             return Err(ControlError::Limit);
         }
-        if grant.sessions.contains(session) {
+        if grant.session_identity(session).is_some() {
             return Err(ControlError::Conflict);
         }
-        grant.sessions.insert(session.to_owned());
-        Ok(grant.view())
+        let identity = Arc::new(());
+        grant.sessions.push((session.to_owned(), identity.clone()));
+        Ok((grant.view(), identity, grant.spec.expires_ms))
     }
 
     pub fn release_session(&self, token: &str, session: &str) {
         let mut inner = self.inner.lock().expect("control lockable");
         if let Some(grant) = inner.grants.get_mut(token) {
-            grant.sessions.remove(session);
+            grant.unbind(session);
         }
     }
 
@@ -922,17 +1147,18 @@ impl ExtensionControl {
         inner.ensure_available()?;
         let now_ms = inner.now_ms;
         let grant = authorize_mut(&mut inner, token, installation, operation, now_ms)?;
-        if !grant.sessions.contains(session) {
-            return Err(ControlError::Forbidden);
-        }
-        let expires_ms = grant.spec.expires_ms;
+        let identity = grant
+            .session_identity(session)
+            .cloned()
+            .ok_or(ControlError::Forbidden)?;
         Ok(ScopedSession {
             control: Arc::clone(self),
             token: token.to_owned(),
             installation: installation.to_owned(),
             operation,
             session: session.to_owned(),
-            expires_ms,
+            identity,
+            expires_ms: grant.spec.expires_ms,
             generation: grant.spec.generation,
         })
     }
@@ -966,12 +1192,36 @@ impl ExtensionControl {
         normalized: &[u8],
         correlation: OperationCorrelation,
     ) -> Result<OperationReceipt, ControlError> {
+        self.begin_operation_correlated_for(
+            token,
+            installation,
+            operation,
+            operation_id,
+            normalized,
+            correlation,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_operation_correlated_for(
+        self: &Arc<Self>,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        operation_id: &str,
+        normalized: &[u8],
+        correlation: OperationCorrelation,
+        target: Option<&ScopedSession>,
+    ) -> Result<OperationReceipt, ControlError> {
         if !valid_id(operation_id)
             || normalized.is_empty()
             || normalized.len() > MAX_NORMALIZED_BYTES
             || !matches!(
                 operation,
                 Operation::SessionCreate
+                    | Operation::HistoryRewind
+                    | Operation::SessionClose
                     | Operation::RunSubmit
                     | Operation::RunCancel
                     | Operation::QueueAdd
@@ -986,9 +1236,28 @@ impl ExtensionControl {
         let mut inner = self.inner.lock().expect("control lockable");
         inner.ensure_available()?;
         let now_ms = inner.now_ms;
-        let scope_key = {
+        let (scope_key, live_target) = {
             let grant = authorize_locked(&inner, token, installation, operation, now_ms)?;
-            grant.scope()
+            if let Some(target) = target
+                && (!Arc::ptr_eq(&target.control, self)
+                    || target.token != token
+                    || target.installation != installation
+                    || target.operation != operation
+                    || correlation.session.as_deref() != Some(target.session.as_str())
+                    || grant.spec.generation != target.generation
+                    || grant.spec.expires_ms != target.expires_ms
+                    || !grant.session_matches(&target.session, &target.identity))
+            {
+                return Err(ControlError::Forbidden);
+            }
+            let live_target = target.map(|target| target.identity.clone()).or_else(|| {
+                correlation
+                    .session
+                    .as_ref()
+                    .and_then(|id| grant.session_identity(id))
+                    .cloned()
+            });
+            (grant.scope(), live_target)
         };
         let mut expired_all = inner.expire_all(now_ms);
         let other_scope_bytes: usize = inner
@@ -1038,7 +1307,13 @@ impl ExtensionControl {
                     + operation_id.len()
                     + digest.len()
                     + RECEIPT_CORRELATION_RESERVE
-                    + RECEIPT_RESPONSE_RESERVE;
+                    + if operation == Operation::HistoryRewind {
+                        // The single synchronous peer owner may return a bounded
+                        // editable prompt. Admit its reply before forking.
+                        32 * 1024
+                    } else {
+                        RECEIPT_RESPONSE_RESERVE
+                    };
                 if record.receipts.len() >= MAX_RECEIPTS
                     || record.receipt_bytes() + estimate > MAX_RECEIPT_BYTES
                     || other_scope_bytes + record.receipt_bytes() + estimate > MAX_LEDGER_BYTES
@@ -1046,6 +1321,8 @@ impl ExtensionControl {
                     Action::Limit
                 } else {
                     record.receipts.push(Receipt {
+                        live_target,
+                        live_operation: Some(operation),
                         operation_id: operation_id.to_owned(),
                         digest,
                         created_ms: now_ms,
@@ -1084,6 +1361,57 @@ impl ExtensionControl {
                 completed: false,
             })),
         }
+    }
+
+    /// A durable receipt prevents redispatch but does not entitle the caller
+    /// to its original live response after replacement or reconnect.
+    pub fn check_delivery(
+        &self,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        operation_id: &str,
+    ) -> Result<(), ControlError> {
+        self.delivery_target(token, installation, operation, operation_id)
+            .map(drop)
+    }
+
+    fn delivery_target(
+        &self,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        operation_id: &str,
+    ) -> Result<Arc<()>, ControlError> {
+        let inner = self.inner.lock().expect("control lockable");
+        inner.ensure_available()?;
+        let grant = authorize_locked(&inner, token, installation, operation, inner.now_ms)?;
+        let receipt = inner
+            .scopes
+            .get(&grant.scope())
+            .and_then(|scope| {
+                scope
+                    .receipts
+                    .iter()
+                    .find(|r| r.operation_id == operation_id)
+            })
+            .ok_or(ControlError::Forbidden)?;
+        let session = receipt
+            .correlation
+            .session
+            .as_deref()
+            .ok_or(ControlError::Forbidden)?;
+        let identity = receipt
+            .live_target
+            .as_ref()
+            .ok_or(ControlError::Forbidden)?;
+        if receipt.live_operation != Some(operation)
+            || !matches!(receipt.state, ReceiptState::Finished { .. })
+            || !grant.session_matches(session, identity)
+        {
+            return Err(ControlError::Forbidden);
+        }
+        Ok(identity.clone())
     }
 
     fn correlate_operation(
@@ -1177,7 +1505,7 @@ impl ExtensionControl {
             .ok_or(ControlError::Conflict)?
             .scope();
         let now_ms = inner.now_ms;
-        let pending_exists = inner
+        let pending = inner
             .scopes
             .get(&scope_key)
             .and_then(|scope| {
@@ -1186,10 +1514,13 @@ impl ExtensionControl {
                     .iter()
                     .find(|receipt| receipt.operation_id == operation_id)
             })
-            .is_some_and(|receipt| matches!(receipt.state, ReceiptState::Pending));
-        if !pending_exists {
-            return Err(ControlError::Conflict);
-        }
+            .filter(|receipt| matches!(receipt.state, ReceiptState::Pending))
+            .ok_or(ControlError::Conflict)?;
+        // Create/restore reserve their receipt before binding a session.
+        let live_target = pending.live_target.clone().or_else(|| {
+            let id = pending.correlation.session.as_ref()?;
+            inner.grants.get(token)?.session_identity(id).cloned()
+        });
         let _expired_all = inner.expire_all(now_ms);
         let mut limit_exceeded = false;
         let other_scope_bytes: usize = inner
@@ -1222,12 +1553,13 @@ impl ExtensionControl {
                 }
             };
             if let Some((status, body)) = accepted.take() {
-                let finished_bytes = receipt_base_bytes(
+                let finished_bytes = finished_receipt_bytes(
                     &receipt.operation_id,
                     &receipt.digest,
                     &receipt.correlation,
-                )
-                .saturating_add(body.len());
+                    status,
+                    body.len(),
+                );
                 let projected_scope = scope_base
                     .saturating_sub(old_receipt_bytes)
                     .saturating_add(finished_bytes);
@@ -1238,6 +1570,7 @@ impl ExtensionControl {
                     limit_exceeded = true;
                 } else {
                     receipt.state = ReceiptState::Finished { status, body };
+                    receipt.live_target = live_target;
                     receipt.resolved_ms = Some(now_ms);
                 }
             }
@@ -1305,7 +1638,9 @@ impl ExtensionControl {
             Operation::RunSubmit,
             now_ms,
         )?;
-        if grant.spec.expires_ms != scoped.expires_ms || !grant.sessions.contains(&scoped.session) {
+        if grant.spec.expires_ms != scoped.expires_ms
+            || !grant.session_matches(&scoped.session, &scoped.identity)
+        {
             return Err(ControlError::Unauthorized);
         }
         if grant.accepted_runs.saturating_add(grant.reserved_runs) >= grant.spec.max_runs {
@@ -1317,6 +1652,7 @@ impl ExtensionControl {
             token: scoped.token.clone(),
             installation: scoped.installation.clone(),
             session: scoped.session.clone(),
+            identity: Arc::clone(&scoped.identity),
             state: ReservationState::Reserved,
         })
     }
@@ -1335,6 +1671,151 @@ impl ExtensionControl {
     }
 }
 
+/// Process-local transport owner. Neither the public correlation ID nor a
+/// session ID is a credential. Only scoped work, never the owner or its
+/// internal bearer, should be handed to asynchronous workers.
+pub struct ConnectionGrant {
+    control: Arc<ExtensionControl>,
+    connection: String,
+    installation: String,
+    token: String,
+}
+
+impl ConnectionGrant {
+    #[must_use]
+    pub fn connection(&self) -> &str {
+        &self.connection
+    }
+
+    pub fn discover(&self) -> Result<GrantView, ControlError> {
+        self.control.discover(&self.token, &self.installation)
+    }
+
+    pub fn lease_session(
+        &self,
+        operation: Operation,
+        session: &str,
+    ) -> Result<SessionLease, ControlError> {
+        self.control
+            .lease_session(&self.token, &self.installation, operation, session)
+    }
+
+    pub fn authorize_session(
+        &self,
+        operation: Operation,
+        session: &str,
+    ) -> Result<ScopedSession, ControlError> {
+        self.control
+            .authorize_session(&self.token, &self.installation, operation, session)
+    }
+
+    /// Verify a read or observation against the destination transport.
+    pub fn check_session(&self, target: &ScopedSession) -> Result<(), ControlError> {
+        if !Arc::ptr_eq(&self.control, &target.control) || self.token != target.token {
+            return Err(ControlError::Forbidden);
+        }
+        target.recheck()
+    }
+
+    /// Reserve an effect on an already bound session. Recheck the supplied
+    /// scope before dispatch and check delivery even for a replay.
+    pub fn begin_operation(
+        &self,
+        target: &ScopedSession,
+        operation_id: &str,
+        normalized: &[u8],
+        run: Option<String>,
+    ) -> Result<OperationReceipt, ControlError> {
+        self.check_session(target)?;
+        let receipt = self.control.begin_operation_correlated_for(
+            &self.token,
+            &self.installation,
+            target.operation,
+            operation_id,
+            normalized,
+            OperationCorrelation {
+                session: Some(target.session.clone()),
+                run,
+            },
+            Some(target),
+        )?;
+        if matches!(receipt, OperationReceipt::Replay { .. }) {
+            self.check_delivery(target, operation_id)?;
+        }
+        Ok(receipt)
+    }
+
+    /// An operation response belongs to its original session incarnation.
+    pub fn check_delivery(
+        &self,
+        target: &ScopedSession,
+        operation_id: &str,
+    ) -> Result<(), ControlError> {
+        self.check_session(target)?;
+        let original = self.control.delivery_target(
+            &self.token,
+            &self.installation,
+            target.operation,
+            operation_id,
+        )?;
+        if !Arc::ptr_eq(&original, &target.identity) {
+            return Err(ControlError::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Opaque credential for the host-owned synchronous transport that owns
+    /// this grant. Never hand it to asynchronous workers, logs or a map keyed
+    /// by peer-supplied IDs; dropping this owner revokes it.
+    #[must_use]
+    pub fn transport_token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn revoke(&self) -> bool {
+        self.control.revoke(&self.token)
+    }
+
+    /// The independent disconnect watcher may withdraw this connection
+    /// while its synchronous owner is inside a blocking dispatch. It cannot
+    /// acquire the transport credential or initiate operations.
+    pub fn revoker(&self) -> impl Fn() + Send + Sync + 'static {
+        let control = self.control.clone();
+        let token = self.token.clone();
+        move || {
+            control.revoke(&token);
+        }
+    }
+}
+
+impl Drop for ConnectionGrant {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+pub struct SessionLease(ScopedSession);
+
+impl SessionLease {
+    pub fn owns(&self, session: &str, token: Option<&str>) -> bool {
+        self.0.session == session
+            && token.is_none_or(|token| token == self.0.token)
+            && self.0.recheck().is_ok()
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        let scoped = &self.0;
+        let mut inner = scoped.control.inner.lock().expect("control lockable");
+        if let Some(grant) = inner.grants.get_mut(&scoped.token)
+            && grant.session_matches(&scoped.session, &scoped.identity)
+        {
+            grant.unbind(&scoped.session);
+        }
+    }
+}
+
 /// An owned session handle that revalidates token, installation, operation,
 /// clock and ownership on demand.
 pub struct ScopedSession {
@@ -1343,6 +1824,7 @@ pub struct ScopedSession {
     installation: String,
     operation: Operation,
     session: String,
+    identity: Arc<()>,
     expires_ms: u64,
     generation: u64,
 }
@@ -1359,7 +1841,10 @@ impl ScopedSession {
             self.operation,
             now_ms,
         )?;
-        if grant.spec.expires_ms != self.expires_ms || !grant.sessions.contains(&self.session) {
+        if grant.spec.generation != self.generation
+            || grant.spec.expires_ms != self.expires_ms
+            || !grant.session_matches(&self.session, &self.identity)
+        {
             return Err(ControlError::Forbidden);
         }
         Ok(())
@@ -1379,6 +1864,85 @@ impl ScopedSession {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+
+    /// Separately authorized receipt lookup for a reconnect. The caller must
+    /// hold a live `receipt.read` grant that owns `session`, and `target` names
+    /// the exact original principal/installation/generation scope in the same
+    /// project. The returned disposition contains only safe state/status and
+    /// correlation; it can never replay a response or dispatch work.
+    pub fn read_receipt(
+        &self,
+        target: &OperationScope,
+        operation_id: &str,
+    ) -> Result<ReceiptRead, ControlError> {
+        if self.operation != Operation::ReceiptRead {
+            return Err(ControlError::Forbidden);
+        }
+        if !valid_id(operation_id) {
+            return Err(ControlError::Invalid);
+        }
+        let mut inner = self.control.inner.lock().expect("control lockable");
+        inner.ensure_available()?;
+        let now_ms = inner.now_ms;
+        let (principal, installation, project, session) = {
+            let grant = authorize_locked(
+                &inner,
+                &self.token,
+                &self.installation,
+                Operation::ReceiptRead,
+                now_ms,
+            )?;
+            if grant.spec.generation != self.generation
+                || grant.spec.expires_ms != self.expires_ms
+                || !grant.session_matches(&self.session, &self.identity)
+            {
+                return Err(ControlError::Forbidden);
+            }
+            (
+                grant.spec.principal.clone(),
+                grant.spec.installation.clone(),
+                grant.spec.project.clone(),
+                self.session.clone(),
+            )
+        };
+        if target.principal != principal || target.installation != installation {
+            return Err(ControlError::Forbidden);
+        }
+        {
+            let record = inner.scopes.get(target).ok_or(ControlError::Conflict)?;
+            if record.spec.project != project {
+                return Err(ControlError::Forbidden);
+            }
+        }
+        if inner.expire_all(now_ms) {
+            inner.commit()?;
+        }
+        let record = inner.scopes.get(target).ok_or(ControlError::Conflict)?;
+        if let Some(receipt) = record
+            .receipts
+            .iter()
+            .find(|receipt| receipt.operation_id == operation_id)
+        {
+            if receipt.correlation.session.as_deref() != Some(session.as_str()) {
+                return Err(ControlError::Forbidden);
+            }
+            return Ok(ReceiptRead {
+                state: receipt_inspection(&receipt.state),
+                correlation: Some(receipt.correlation.clone()),
+            });
+        }
+        if record
+            .recent_expirations
+            .iter()
+            .any(|(owner, id)| owner == &session && id == operation_id)
+        {
+            return Ok(ReceiptRead {
+                state: ReceiptInspection::Expired,
+                correlation: None,
+            });
+        }
+        Err(ControlError::Conflict)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1396,6 +1960,7 @@ pub struct RunReservation {
     token: String,
     installation: String,
     session: String,
+    identity: Arc<()>,
     state: ReservationState,
 }
 
@@ -1443,7 +2008,7 @@ impl RunReservation {
             return Err(ControlError::Expired);
         }
         if !grant.spec.operations.contains(&Operation::RunSubmit)
-            || !grant.sessions.contains(&self.session)
+            || !grant.session_matches(&self.session, &self.identity)
         {
             return Err(ControlError::Forbidden);
         }
@@ -1463,6 +2028,8 @@ impl RunReservation {
             return;
         }
         let mut inner = self.control.inner.lock().expect("control lockable");
+        // This owned slot is charged to the grant, not the live binding.
+        // Rebinding cannot admit stale work, but must not strand its debit.
         if let Some(grant) = inner.grants.get_mut(&self.token) {
             grant.accepted_runs = grant.accepted_runs.saturating_sub(1);
         }
@@ -1566,7 +2133,7 @@ fn validate_spec(spec: &GrantSpec) -> Result<(), ControlError> {
         || spec.max_sessions == 0
         || spec.max_sessions > 32
         || spec.max_runs == 0
-        || spec.max_runs > 128
+        || spec.max_runs > MAX_GRANT_RUNS
         || spec.expires_ms == 0
         || spec.generation == 0
     {
@@ -1705,7 +2272,7 @@ impl Inner {
         let mut scopes = Vec::with_capacity(scope_entries.len());
         for (key, record) in scope_entries {
             let mut receipts: Vec<&Receipt> = record.receipts.iter().collect();
-            receipts.sort_by(|left, right| left.operation_id.cmp(&right.operation_id));
+            receipts.sort_unstable_by(|left, right| left.operation_id.cmp(&right.operation_id));
             let operations: Vec<Value> = receipts
                 .into_iter()
                 .map(|receipt| {
@@ -2174,6 +2741,8 @@ fn parse_ledger(value: &Value, reopened: bool) -> Result<Inner, ControlError> {
                 return Err(ControlError::Storage);
             }
             receipts.push(Receipt {
+                live_target: None,
+                live_operation: None,
                 operation_id,
                 digest: digest_array,
                 created_ms,
@@ -2190,6 +2759,7 @@ fn parse_ledger(value: &Value, reopened: bool) -> Result<Inner, ControlError> {
             spec,
             receipts,
             expired_operations,
+            recent_expirations: Default::default(),
         };
         if record.receipt_bytes() > MAX_RECEIPT_BYTES {
             return Err(ControlError::Storage);
@@ -2349,7 +2919,17 @@ pub fn normalized_request(
         Operation::QueueAdd => (1, &["input", "profile", "submission_id"]),
         Operation::RunSteer => (2, &["input", "profile", "submission_id"]),
         Operation::SessionRestore => (1, &["provider", "model"]),
-        Operation::RunSnapshot | Operation::RunObserve => return Err(ControlError::Invalid),
+        Operation::HistoryRewind => (1, &["target", "revision", "head"]),
+        Operation::SessionClose => (1, &[]),
+        Operation::SessionList | Operation::SessionInspect | Operation::SessionHistory => {
+            return Err(ControlError::Invalid);
+        }
+        Operation::RunSnapshot
+        | Operation::RunObserve
+        | Operation::RunLifecycle
+        | Operation::ReceiptRead => {
+            return Err(ControlError::Invalid);
+        }
     };
     if targets.len() != expected_targets
         || fields.len() != expected_fields.len()
@@ -2496,6 +3076,171 @@ mod tests {
 
     fn installation() -> String {
         "a".repeat(64)
+    }
+
+    #[test]
+    fn connection_owner_is_not_a_bearer_and_disconnect_withdraws_pending_work() {
+        let control = Arc::new(ExtensionControl::new());
+        let owner = control.issue_connection(spec(0)).unwrap();
+        let mut other = spec(0);
+        other.principal = "reviewer".into();
+        let sibling = control.issue_connection(other).unwrap();
+        assert_ne!(owner.connection(), sibling.connection());
+        assert_eq!(
+            control.discover(owner.connection(), &installation()),
+            Err(ControlError::Unauthorized)
+        );
+        let transport = owner.transport_token().to_owned();
+        assert!(control.discover(&transport, &installation()).is_ok());
+        let lease = owner
+            .lease_session(Operation::SessionCreate, "same")
+            .unwrap();
+        let sibling_lease = sibling
+            .lease_session(Operation::SessionCreate, "same")
+            .unwrap();
+        let work = owner
+            .authorize_session(Operation::RunSubmit, "same")
+            .unwrap();
+        let mut reservation = control.reserve_run(&work).unwrap();
+        owner.check_session(&work).unwrap();
+        assert_eq!(sibling.check_session(&work), Err(ControlError::Forbidden));
+        drop(owner);
+        assert_eq!(
+            control.discover(&transport, &installation()),
+            Err(ControlError::Unauthorized)
+        );
+        assert!(!lease.owns("same", None));
+        assert!(sibling_lease.owns("same", None));
+        assert_eq!(reservation.admit(), Err(ControlError::Unauthorized));
+        assert_eq!(work.recheck(), Err(ControlError::Unauthorized));
+        let mut next = spec(0);
+        next.generation = 2;
+        let replacement = control.issue_connection(next).unwrap();
+        assert_eq!(replacement.discover().unwrap().generation, 2);
+        assert!(
+            replacement
+                .authorize_session(Operation::RunSubmit, "same")
+                .is_err()
+        );
+        assert_eq!(
+            replacement.check_session(&work),
+            Err(ControlError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn queued_receipt_gains_one_eventual_run_and_rejects_other_operations() {
+        let control = Arc::new(ExtensionControl::new());
+        control.set_now(1_000).unwrap();
+        let mut grant = spec(1_000);
+        grant.operations.insert(Operation::QueueAdd);
+        grant.expires_ms = 50_000;
+        let owner = control.issue_connection(grant).unwrap();
+        let _lease = owner
+            .lease_session(Operation::SessionCreate, "session")
+            .unwrap();
+        let target = owner
+            .authorize_session(Operation::QueueAdd, "session")
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&target, "queued", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh queue operation");
+        };
+        ticket.finish(Some((202, b"{}".to_vec()))).unwrap();
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        control
+            .correlate_queued_run(&scope, "queued", "run-1")
+            .unwrap();
+        let inspected = control.inspect_operation(&scope, "queued").unwrap();
+        assert_eq!(inspected.correlation.run.as_deref(), Some("run-1"));
+        control
+            .correlate_queued_run(&scope, "queued", "run-1")
+            .unwrap();
+        assert_eq!(
+            control.correlate_queued_run(&scope, "queued", "run-2"),
+            Err(ControlError::Conflict)
+        );
+
+        let submit = owner
+            .authorize_session(Operation::RunSubmit, "session")
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&submit, "submitted", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh submit operation");
+        };
+        ticket.finish(Some((201, b"{}".to_vec()))).unwrap();
+        assert_eq!(
+            control.correlate_queued_run(&scope, "submitted", "run-3"),
+            Err(ControlError::Conflict)
+        );
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&target, "queued-after-revoke", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh second queue operation");
+        };
+        ticket.finish(Some((202, b"{}".to_vec()))).unwrap();
+        assert!(control.revoke(&owner.token));
+        control
+            .correlate_queued_run(&scope, "queued-after-revoke", "run-late")
+            .unwrap();
+        let inspected = control
+            .inspect_operation(&scope, "queued-after-revoke")
+            .unwrap();
+        assert_eq!(inspected.correlation.run.as_deref(), Some("run-late"));
+        control
+            .correlate_queued_run(&scope, "queued", "run-1")
+            .unwrap();
+    }
+
+    #[test]
+    fn connection_receipt_requires_finished_operation_and_original_instance() {
+        let control = Arc::new(ExtensionControl::new());
+        let owner = control.issue_connection(spec(0)).unwrap();
+        let lease = owner
+            .lease_session(Operation::SessionCreate, "session")
+            .unwrap();
+        let target = owner
+            .authorize_session(Operation::RunSubmit, "session")
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&target, "submit", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh operation");
+        };
+        assert_eq!(
+            owner.check_delivery(&target, "submit"),
+            Err(ControlError::Forbidden)
+        );
+        ticket.finish(Some((201, b"ok".to_vec()))).unwrap();
+        owner.check_delivery(&target, "submit").unwrap();
+        let cancel = owner
+            .authorize_session(Operation::RunCancel, "session")
+            .unwrap();
+        assert_eq!(
+            owner.check_delivery(&cancel, "submit"),
+            Err(ControlError::Forbidden)
+        );
+        drop(lease);
+        let _next = owner
+            .lease_session(Operation::SessionCreate, "session")
+            .unwrap();
+        let rebound = owner
+            .authorize_session(Operation::RunSubmit, "session")
+            .unwrap();
+        assert!(matches!(
+            owner.begin_operation(&rebound, "submit", b"input", None),
+            Err(ControlError::Forbidden)
+        ));
     }
 
     #[test]
@@ -2670,6 +3415,167 @@ mod tests {
                 .accepted_runs,
             2
         );
+    }
+
+    #[test]
+    fn stale_scoped_session_cannot_operate_after_same_id_rebind() {
+        let control = Arc::new(ExtensionControl::new());
+        let token = control
+            .issue(GrantSpec {
+                operations: BTreeSet::from([
+                    Operation::SessionCreate,
+                    Operation::RunSubmit,
+                    Operation::ReceiptRead,
+                ]),
+                ..spec(0)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = control
+            .begin_operation_correlated(
+                &token,
+                &installation(),
+                Operation::RunSubmit,
+                "op-1",
+                b"body",
+                OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("fresh receipt");
+        };
+        ticket.finish(Some((201, b"ok".to_vec()))).unwrap();
+        let delivery =
+            || control.check_delivery(&token, &installation(), Operation::RunSubmit, "op-1");
+        delivery().unwrap();
+        let stale_submit = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        let stale_reader = control
+            .authorize_session(
+                &token,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        control.release_session(&token, "session-one");
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+
+        assert_eq!(stale_submit.recheck(), Err(ControlError::Forbidden));
+        assert_eq!(delivery(), Err(ControlError::Forbidden));
+        assert_eq!(stale_reader.recheck(), Err(ControlError::Forbidden));
+        assert_eq!(
+            control.reserve_run(&stale_submit).err(),
+            Some(ControlError::Unauthorized)
+        );
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        assert_eq!(
+            stale_reader.read_receipt(&scope, "op-1").err(),
+            Some(ControlError::Forbidden)
+        );
+
+        let fresh_submit = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        fresh_submit.recheck().unwrap();
+        drop(control.reserve_run(&fresh_submit).unwrap());
+        let fresh_reader = control
+            .authorize_session(
+                &token,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        assert_eq!(
+            fresh_reader.read_receipt(&scope, "op-1").unwrap(),
+            ReceiptRead {
+                state: ReceiptInspection::Finished { status: 201 },
+                correlation: Some(OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: None,
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn stale_run_reservations_cannot_operate_on_a_rebound_session() {
+        let control = Arc::new(ExtensionControl::new());
+        let token = control
+            .issue(GrantSpec {
+                max_runs: 4,
+                ..spec(0)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let stale_scoped = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        let mut stale_admitted = control.reserve_run(&stale_scoped).unwrap();
+        stale_admitted.admit().unwrap();
+        let mut stale_pending = control.reserve_run(&stale_scoped).unwrap();
+        control.release_session(&token, "session-one");
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let fresh_scoped = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        let mut fresh_admitted = control.reserve_run(&fresh_scoped).unwrap();
+        fresh_admitted.admit().unwrap();
+        let fresh_pending = control.reserve_run(&fresh_scoped).unwrap();
+        let inspected = control.inspect(&token).unwrap();
+        assert_eq!(inspected.accepted_runs, 2);
+        assert_eq!(inspected.reserved_runs, 2);
+
+        assert_eq!(stale_pending.admit(), Err(ControlError::Forbidden));
+        assert_eq!(
+            control.reserve_run(&fresh_scoped).err(),
+            Some(ControlError::Limit)
+        );
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 2);
+        stale_admitted.rollback();
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+        drop(stale_pending);
+        assert_eq!(control.inspect(&token).unwrap().reserved_runs, 1);
+        drop(fresh_pending);
+        assert_eq!(control.inspect(&token).unwrap().reserved_runs, 0);
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
     }
 
     #[test]
@@ -5217,5 +6123,492 @@ mod tests {
                 .receipt_bytes(),
             MAX_RECEIPT_BYTES
         );
+    }
+
+    #[test]
+    fn receipt_read_is_separately_authorized_and_bound_to_exact_scope_and_session() {
+        assert_eq!(
+            Operation::parse("receipt.read"),
+            Some(Operation::ReceiptRead)
+        );
+        assert_eq!(Operation::ReceiptRead.as_str(), "receipt.read");
+        assert!(normalized_request(Operation::ReceiptRead, &[], &[]).is_err());
+
+        let control = Arc::new(ExtensionControl::new());
+        control.set_now(10).unwrap();
+        let original = control.issue(spec(10)).unwrap();
+        control
+            .bind_session(
+                &original,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let normalized = normalized_request(
+            Operation::RunSubmit,
+            &["session-one"],
+            &[("input", "secret prompt"), ("profile", "extension")],
+        )
+        .unwrap();
+        let OperationReceipt::Reserved(mut ticket) = control
+            .begin_operation_correlated(
+                &original,
+                &installation(),
+                Operation::RunSubmit,
+                "op-1",
+                &normalized,
+                OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("fresh receipt");
+        };
+        ticket
+            .correlate(OperationCorrelation {
+                session: None,
+                run: Some("run-one".into()),
+            })
+            .unwrap();
+        ticket
+            .finish(Some((201, b"response-body-secret".to_vec())))
+            .unwrap();
+        assert_eq!(
+            control
+                .authorize_session(
+                    &original,
+                    &installation(),
+                    Operation::ReceiptRead,
+                    "session-one"
+                )
+                .err(),
+            Some(ControlError::Forbidden)
+        );
+
+        let reader = control
+            .issue(GrantSpec {
+                generation: 2,
+                operations: BTreeSet::from([Operation::ReceiptRead, Operation::SessionRestore]),
+                max_sessions: 2,
+                expires_ms: 1_000_000,
+                ..spec(10)
+            })
+            .unwrap();
+        for session in ["session-one", "session-two"] {
+            control
+                .bind_session(&reader, &installation(), Operation::SessionRestore, session)
+                .unwrap();
+        }
+        let scoped = control
+            .authorize_session(
+                &reader,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        let old_scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        let read = scoped.read_receipt(&old_scope, "op-1").unwrap();
+        assert_eq!(
+            read,
+            ReceiptRead {
+                state: ReceiptInspection::Finished { status: 201 },
+                correlation: Some(OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: Some("run-one".into()),
+                }),
+            }
+        );
+        let debug = format!("{read:?}");
+        assert!(!debug.contains("response-body-secret"));
+        assert!(!debug.contains("secret prompt"));
+
+        let other_session = control
+            .authorize_session(
+                &reader,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-two",
+            )
+            .unwrap();
+        assert_eq!(
+            other_session.read_receipt(&old_scope, "op-1").unwrap_err(),
+            ControlError::Forbidden
+        );
+        assert_eq!(
+            scoped
+                .read_receipt(
+                    &OperationScope {
+                        principal: "intruder".into(),
+                        ..old_scope.clone()
+                    },
+                    "op-1"
+                )
+                .unwrap_err(),
+            ControlError::Forbidden
+        );
+        assert_eq!(
+            scoped
+                .read_receipt(
+                    &OperationScope {
+                        installation: "b".repeat(64),
+                        ..old_scope.clone()
+                    },
+                    "op-1"
+                )
+                .unwrap_err(),
+            ControlError::Forbidden
+        );
+        assert_eq!(
+            scoped
+                .read_receipt(
+                    &OperationScope {
+                        generation: 99,
+                        ..old_scope.clone()
+                    },
+                    "op-1"
+                )
+                .unwrap_err(),
+            ControlError::Conflict
+        );
+        assert_eq!(
+            scoped.read_receipt(&old_scope, "missing").unwrap_err(),
+            ControlError::Conflict
+        );
+        assert_eq!(
+            scoped.read_receipt(&old_scope, "bad id").unwrap_err(),
+            ControlError::Invalid
+        );
+
+        let other_project = control
+            .issue(GrantSpec {
+                generation: 3,
+                project: "project-b".into(),
+                operations: BTreeSet::from([Operation::ReceiptRead, Operation::SessionRestore]),
+                max_sessions: 1,
+                expires_ms: 1_000_000,
+                ..spec(10)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &other_project,
+                &installation(),
+                Operation::SessionRestore,
+                "session-one",
+            )
+            .unwrap();
+        let project_scoped = control
+            .authorize_session(
+                &other_project,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        assert_eq!(
+            project_scoped.read_receipt(&old_scope, "op-1").unwrap_err(),
+            ControlError::Forbidden
+        );
+    }
+
+    #[test]
+    fn receipt_read_exposes_safe_states_and_expires_without_redispatch() {
+        let control = Arc::new(ExtensionControl::new());
+        control.set_now(10).unwrap();
+        let grant = control
+            .issue(GrantSpec {
+                operations: BTreeSet::from([
+                    Operation::SessionCreate,
+                    Operation::RunSubmit,
+                    Operation::ReceiptRead,
+                ]),
+                expires_ms: 10_000_000,
+                ..spec(10)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &grant,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let scoped = control
+            .authorize_session(
+                &grant,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        let normalized = normalized_request(
+            Operation::RunSubmit,
+            &["session-one"],
+            &[("input", "private prompt"), ("profile", "extension")],
+        )
+        .unwrap();
+        let correlation = OperationCorrelation {
+            session: Some("session-one".into()),
+            run: None,
+        };
+
+        let OperationReceipt::Reserved(pending) = control
+            .begin_operation_correlated(
+                &grant,
+                &installation(),
+                Operation::RunSubmit,
+                "op-pending",
+                &normalized,
+                correlation.clone(),
+            )
+            .unwrap()
+        else {
+            panic!("fresh pending receipt");
+        };
+        assert_eq!(
+            scoped.read_receipt(&scope, "op-pending").unwrap(),
+            ReceiptRead {
+                state: ReceiptInspection::Pending,
+                correlation: Some(correlation.clone()),
+            }
+        );
+        drop(pending);
+        assert_eq!(
+            scoped.read_receipt(&scope, "op-pending").unwrap(),
+            ReceiptRead {
+                state: ReceiptInspection::Interrupted,
+                correlation: Some(correlation.clone()),
+            }
+        );
+        control
+            .reconcile_operation(
+                &scope,
+                "op-pending",
+                ReconcileOutcome::Unknown,
+                OperationCorrelation {
+                    session: None,
+                    run: Some("run-reconciled".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            scoped.read_receipt(&scope, "op-pending").unwrap(),
+            ReceiptRead {
+                state: ReceiptInspection::Reconciled {
+                    outcome: ReconcileOutcome::Unknown,
+                },
+                correlation: Some(OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: Some("run-reconciled".into()),
+                }),
+            }
+        );
+
+        let OperationReceipt::Reserved(mut finished) = control
+            .begin_operation_correlated(
+                &grant,
+                &installation(),
+                Operation::RunSubmit,
+                "op-finished",
+                &normalized,
+                correlation,
+            )
+            .unwrap()
+        else {
+            panic!("fresh finished receipt");
+        };
+        finished
+            .correlate(OperationCorrelation {
+                session: None,
+                run: Some("run-finished".into()),
+            })
+            .unwrap();
+        finished
+            .finish(Some((202, b"response-body-secret".to_vec())))
+            .unwrap();
+        let expected = ReceiptRead {
+            state: ReceiptInspection::Finished { status: 202 },
+            correlation: Some(OperationCorrelation {
+                session: Some("session-one".into()),
+                run: Some("run-finished".into()),
+            }),
+        };
+        assert_eq!(
+            scoped.read_receipt(&scope, "op-finished").unwrap(),
+            expected
+        );
+        assert_eq!(
+            scoped.read_receipt(&scope, "op-finished").unwrap(),
+            expected
+        );
+        let OperationReceipt::Replay { status, body } = control
+            .begin_operation(
+                &grant,
+                &installation(),
+                Operation::RunSubmit,
+                "op-finished",
+                &normalized,
+            )
+            .unwrap()
+        else {
+            panic!("lookup must leave the retained receipt replayable");
+        };
+        assert_eq!(status, 202);
+        assert_eq!(body, b"response-body-secret");
+        assert!(!format!("{expected:?}").contains("response-body-secret"));
+
+        control.set_now(10 + RECEIPT_TTL_MS).unwrap();
+        control
+            .inner
+            .lock()
+            .unwrap()
+            .scopes
+            .get_mut(&scope)
+            .unwrap()
+            .expired_operations
+            .mark("unbound-expiration");
+        assert_eq!(
+            scoped
+                .read_receipt(&scope, "unbound-expiration")
+                .unwrap_err(),
+            ControlError::Conflict
+        );
+        for operation_id in ["op-finished", "op-pending"] {
+            assert_eq!(
+                scoped.read_receipt(&scope, operation_id).unwrap(),
+                ReceiptRead {
+                    state: ReceiptInspection::Expired,
+                    correlation: None,
+                }
+            );
+        }
+        assert_eq!(
+            control
+                .begin_operation(
+                    &grant,
+                    &installation(),
+                    Operation::RunSubmit,
+                    "op-finished",
+                    &normalized,
+                )
+                .err(),
+            Some(ControlError::Expired)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_receipt_read_after_reopen_requires_new_authorized_reader() {
+        let directory = private_dir("receipt-read");
+        let control = Arc::new(ExtensionControl::open(&directory).unwrap());
+        control.set_now(10).unwrap();
+        let original = control
+            .issue(GrantSpec {
+                expires_ms: 1_000_000,
+                ..spec(10)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &original,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let normalized = normalized_request(
+            Operation::RunSubmit,
+            &["session-one"],
+            &[("input", "durable secret prompt"), ("profile", "extension")],
+        )
+        .unwrap();
+        let OperationReceipt::Reserved(mut ticket) = control
+            .begin_operation_correlated(
+                &original,
+                &installation(),
+                Operation::RunSubmit,
+                "op-durable",
+                &normalized,
+                OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("fresh durable receipt");
+        };
+        ticket
+            .correlate(OperationCorrelation {
+                session: None,
+                run: Some("run-durable".into()),
+            })
+            .unwrap();
+        ticket
+            .finish(Some((201, b"durable-body-secret".to_vec())))
+            .unwrap();
+        let ledger = fs::read_to_string(directory.join("receipts.v1.json")).unwrap();
+        assert!(!ledger.contains("durable-body-secret"));
+        assert!(!ledger.contains("durable secret prompt"));
+        drop(control);
+
+        let reopened = Arc::new(ExtensionControl::open(&directory).unwrap());
+        let reader = reopened
+            .issue(GrantSpec {
+                generation: 2,
+                operations: BTreeSet::from([Operation::ReceiptRead, Operation::SessionRestore]),
+                max_sessions: 1,
+                expires_ms: 1_000_000,
+                ..spec(10)
+            })
+            .unwrap();
+        reopened
+            .bind_session(
+                &reader,
+                &installation(),
+                Operation::SessionRestore,
+                "session-one",
+            )
+            .unwrap();
+        let scoped = reopened
+            .authorize_session(
+                &reader,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        let old_scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        assert_eq!(
+            scoped.read_receipt(&old_scope, "op-durable").unwrap(),
+            ReceiptRead {
+                state: ReceiptInspection::Finished { status: 201 },
+                correlation: Some(OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: Some("run-durable".into()),
+                }),
+            }
+        );
+        drop(scoped);
+        drop(reopened);
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

@@ -57,7 +57,9 @@ use crossterm::event::{
 };
 #[cfg(feature = "in-process")]
 use nxa_config::update as update_config;
-use nxa_config::{AdapterKind, AgentMode, CredentialRef, ModelEntry, ProviderProfile, UserConfig};
+use nxa_config::{
+    AdapterKind, AgentMode, CredentialRef, ModelEntry, PermissionMode, ProviderProfile, UserConfig,
+};
 use nxa_core::{
     ApprovalNotice, CommandReply, CommandResponse, EventPayload, GetSnapshotCommand,
     ListSessionsCommand, RequestId, RestoreSessionCommand, RunEvent, RunId, RunLifecycle,
@@ -87,6 +89,7 @@ use nxa_tui::{
 };
 #[cfg(all(test, feature = "in-process"))]
 use nxa_tui_local::{find_project_paths, local_skill_document};
+use nxa_wire::ExecutionReport;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -133,6 +136,7 @@ const MAX_KEYS_PER_TICK: usize = 32;
 /// skipped as explicitly counted presentation gaps, never reordered.
 const MAX_REORDER_EVENTS: usize = ORDERED_EVENT_BUFFER_CAPACITY;
 const DEMO_SESSION: &str = "sess-tui-m0-test";
+const UNRESTRICTED_WARNING: &str = "SECURITY WARNING: unrestricted native execution bypasses sandbox isolation and can access the operator's files and inherited environment.";
 static SESSION_NONCE: AtomicU64 = AtomicU64::new(0);
 
 fn new_tui_session_id() -> io::Result<SessionId> {
@@ -187,7 +191,11 @@ struct StdioLaunch {
     diagnostics_default: bool,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
+    permission_mode: Option<PermissionMode>,
     execution: ExecutionMode,
+    /// True when the operator explicitly selected `--execution/--run` (or
+    /// `--run local`), so an explicit local choice must override child config.
+    execution_set: bool,
     gateway_image: Option<String>,
     workload_image: Option<String>,
     network: Option<bool>,
@@ -223,15 +231,34 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
     )?;
     let config_path = loaded.config_path().map(Path::to_path_buf);
     let mut session = session_config_from_loaded(&loaded);
+    apply_tui_launch_defaults(&mut args, session.settings.launch());
+    let tools_root = resolve_tools_root(args.tools_root.clone());
+    let real_local_tools = args.execution == ExecutionMode::Local && tools_root.is_some();
+    let resolved_permission_mode =
+        resolve_tui_permission_mode(&mut session.settings, &args, real_local_tools)?;
+    let config = user_config_snapshot(&session.user_config);
+    let (effective_gateway, effective_workload) = merge_startup_images(&args, &config);
+    let mut effective_args = args.clone();
+    effective_args.gateway_image = effective_gateway.clone();
+    effective_args.workload_image = effective_workload.clone();
+    validate_execution_args(
+        &effective_args,
+        tools_root.is_some(),
+        cfg!(feature = "container"),
+    )?;
+    session.tools_root = tools_root;
+    session.strict_tools = resolved_permission_mode == PermissionMode::Strict;
+    session.execution = args.execution;
+    session.gateway_image = effective_gateway;
+    session.workload_image = effective_workload;
     if args.check_config {
         println!("Configuration is valid.");
         std::process::exit(0);
     }
     if args.print_effective_config {
-        println!("{}", nxa_config::settings_json(&session.settings));
+        println!("{}", effective_config_json(&session));
         std::process::exit(0);
     }
-    let config = user_config_snapshot(&session.user_config);
     let launch = session.settings.launch();
     let cwd = std::env::current_dir().unwrap_or_default();
     let tui_preferences =
@@ -264,30 +291,25 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
             "Windows session history is bound to the selected checkout; remove custom shared session store paths",
         ));
     }
-    apply_tui_launch_defaults(&mut args, launch);
-    let (effective_gateway, effective_workload) = merge_startup_images(&args, &config);
-    let mut effective_args = args.clone();
-    effective_args.gateway_image = effective_gateway.clone();
-    effective_args.workload_image = effective_workload.clone();
-    validate_execution_args(
-        &effective_args,
-        resolve_tools_root(args.tools_root.clone()).is_some(),
-        cfg!(feature = "container"),
-    )?;
-    session.tools_root = resolve_tools_root(args.tools_root);
-    session.strict_tools = args.strict_tools;
-    session.execution = args.execution;
-    session.gateway_image = effective_gateway;
-    session.workload_image = effective_workload;
+    let reported_permission_mode =
+        report_permission_mode(backend::session_execution_report(&session));
+    let logged_permission_mode = if args.backend == BackendMode::InProcess {
+        reported_permission_mode.map_or("null", PermissionMode::as_str)
+    } else {
+        "unknown"
+    };
     eprintln!(
-        "nxa-tui: tool network {} ({:?}; filesystem and approvals unchanged)",
+        "nxa-tui: tool network {} ({:?}; permission_mode={logged_permission_mode})",
         if session.settings.tools().network_access {
             "enabled"
         } else {
             "disabled"
         },
-        session.execution
+        session.execution,
     );
+    if reported_permission_mode == Some(PermissionMode::Unrestricted) {
+        eprintln!("{UNRESTRICTED_WARNING}");
+    }
     let stdio = if args.backend == BackendMode::Stdio {
         Some(StdioLaunch {
             child: resolve_child_program(entry)?,
@@ -302,8 +324,10 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
             history_default: true,
             diagnostics_default: true,
             tools_root: session.tools_root.clone(),
-            strict_tools: session.strict_tools,
+            strict_tools: args.strict_tools,
+            permission_mode: session.settings.permission_mode(),
             execution: session.execution,
+            execution_set: args.execution_set,
             gateway_image: session.gateway_image.clone(),
             workload_image: session.workload_image.clone(),
             network: args.network_access,
@@ -329,6 +353,37 @@ fn apply_tui_launch_defaults(args: &mut StartupArgs, launch: &nxa_config::Launch
     if args.tools_root.is_none() {
         args.tools_root = launch.tools_root.as_deref().map(std::path::PathBuf::from);
     }
+}
+
+fn report_permission_mode(report: ExecutionReport) -> Option<PermissionMode> {
+    match report {
+        ExecutionReport::Strict => Some(PermissionMode::Strict),
+        ExecutionReport::Development => Some(PermissionMode::Development),
+        ExecutionReport::Unrestricted => Some(PermissionMode::Unrestricted),
+        ExecutionReport::None | ExecutionReport::Container => None,
+    }
+}
+
+fn effective_config_json(session: &SessionConfig) -> String {
+    let report = backend::session_execution_report(session);
+    let (backend, mode) = match report {
+        ExecutionReport::None => ("none", None),
+        ExecutionReport::Container => ("container", None),
+        ExecutionReport::Strict => ("local", Some(PermissionMode::Strict)),
+        ExecutionReport::Development => ("local", Some(PermissionMode::Development)),
+        ExecutionReport::Unrestricted => ("local", Some(PermissionMode::Unrestricted)),
+    };
+    nxa_config::settings_json_with_execution(&session.settings, backend, mode)
+}
+
+fn resolve_tui_permission_mode(
+    settings: &mut nxa_config::EffectiveSettings,
+    args: &StartupArgs,
+    real_local_tools: bool,
+) -> io::Result<PermissionMode> {
+    settings
+        .resolve_permission_mode(args.permission_mode, args.strict_tools, real_local_tools)
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))
 }
 
 fn merge_startup_images(
@@ -478,6 +533,10 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
     if launch.strict_tools {
         args.push(OsString::from("--strict-tools"));
     }
+    if let Some(mode) = launch.permission_mode {
+        args.push(OsString::from("--permission-mode"));
+        args.push(OsString::from(mode.as_str()));
+    }
     if launch.execution == ExecutionMode::Container {
         args.push(OsString::from("--execution"));
         args.push(OsString::from("container"));
@@ -489,6 +548,11 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
             args.push(OsString::from("--workload-image"));
             args.push(image.into());
         }
+    } else if launch.execution_set {
+        // Preserve legacy default argv, but make an explicit local override
+        // win over any container default in the child's configuration layers.
+        args.push(OsString::from("--execution"));
+        args.push(OsString::from("local"));
     }
     if let Some(enabled) = launch.network {
         args.push(OsString::from("--network"));
@@ -687,6 +751,7 @@ fn snapshot_reasoning_effort(effort: &str) -> Option<nxa_core::ReasoningEffort> 
 struct StartupArgs {
     network_access: Option<bool>,
     strict_tools: bool,
+    permission_mode: Option<PermissionMode>,
     /// Jail for real file reads and writes. Explicit `--tools-root`, else
     /// the working directory by default; `None` (tests only) uses the test
     /// fixture tool set. Development writes in this root are automatic.
@@ -719,6 +784,7 @@ fn parse_startup_args_for(argv: &[String], entry: EntryPoint) -> StartupAction {
     let mut network_access = None;
     let mut tools_root: Option<std::path::PathBuf> = None;
     let mut strict_tools = false;
+    let mut permission_mode = None;
     let mut execution = ExecutionMode::Local;
     let mut execution_set = false;
     let allow_in_process = entry == EntryPoint::Standalone && cfg!(feature = "in-process");
@@ -739,6 +805,15 @@ fn parse_startup_args_for(argv: &[String], entry: EntryPoint) -> StartupAction {
         match arg.as_str() {
             "--help" | "-h" => return StartupAction::Help,
             "--strict-tools" => strict_tools = true,
+            "--permission-mode" => {
+                if permission_mode.is_some() {
+                    return StartupAction::Usage;
+                }
+                let Some(mode) = args.next().and_then(|value| PermissionMode::parse(value)) else {
+                    return StartupAction::Usage;
+                };
+                permission_mode = Some(mode);
+            }
             "--network" => {
                 if network_access.is_some() {
                     return StartupAction::Usage;
@@ -825,6 +900,7 @@ fn parse_startup_args_for(argv: &[String], entry: EntryPoint) -> StartupAction {
         network_access,
         tools_root,
         strict_tools,
+        permission_mode,
         execution,
         execution_set,
         backend,
@@ -879,7 +955,8 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
             "  --run <MODE>        Alias for --execution\n\n",
             "Workspace and tools:\n",
             "  --tools-root <PATH> Workspace jail; defaults to the current directory\n",
-            "  --strict-tools      Use the strict jailed-tools policy\n\n",
+            "  --strict-tools      Use the strict jailed-tools policy\n",
+            "  --permission-mode <MODE>  Local tools: strict, development, or unrestricted\n\n",
             "Operational settings:\n",
             "  --base-config <PATH>       Replace the optional system base file\n",
             "  --config-overlay <PATH>    Apply a partial overlay (repeatable)\n",
@@ -961,6 +1038,7 @@ fn attach_backend_capabilities(front: &mut Frontend, backend: &InProcessBackend)
     front.stdio_config = backend.config_client();
     front.stdio_skills = backend.skills_catalog_client();
     front.stdio_path_completion = backend.project_complete_client();
+    front.execution_report = backend.reported_execution_report();
     apply_backend_workspace(front, backend);
 }
 
@@ -1195,11 +1273,26 @@ async fn run(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) -> io
         stdio,
         session_source,
     } = load_session_config(argv, entry)?;
+    let startup_policy = if stdio.is_some() {
+        "execution report unavailable (unknown)"
+    } else {
+        match backend::session_execution_report(&session_config) {
+            ExecutionReport::Strict => permission_mode_policy_text(PermissionMode::Strict),
+            ExecutionReport::Development => {
+                permission_mode_policy_text(PermissionMode::Development)
+            }
+            ExecutionReport::Unrestricted => {
+                permission_mode_policy_text(PermissionMode::Unrestricted)
+            }
+            ExecutionReport::None => "workspace tools disabled",
+            ExecutionReport::Container => "container execution selected",
+        }
+    };
     eprintln!(
         "nxa-tui dev: live wiring by default. Interactive sessions use private local history storage (not encrypted); \
           A slot whose model resolves to a configured provider with a credential \
           uses the real adapter (network egress, billable); local --tools-root enables \
-           jailed file tools + sandboxed exec (writes/exec require approval). \
+           file tools + exec; {startup_policy}. \
            --execution container is experimental and does not establish isolation. \
            Choose Free or configure a provider with :connect."
     );
@@ -1448,6 +1541,8 @@ struct Frontend {
     /// model switch so the next run resolves the new selection.
     selection: Option<RunSelection>,
     execution: ExecutionMode,
+    /// Backend-reported execution for display; `None` means unknown.
+    execution_report: Option<nxa_wire::ExecutionReport>,
     /// True when this slot is served by the experimental stdio backend.
     backend_is_stdio: bool,
     /// True when that child accepts a per-run `submit.model`.
@@ -1489,6 +1584,48 @@ struct Frontend {
     tool_network_access: bool,
 }
 
+fn permission_mode_policy_text(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Strict => {
+            "permission_mode=strict (project-jailed reads; writes/exec require approval; sandbox required)"
+        }
+        PermissionMode::Development => {
+            "permission_mode=development (automatic project/temp writes and sandboxed exec; external paths require approval)"
+        }
+        PermissionMode::Unrestricted => {
+            "permission_mode=unrestricted (native file access and commands without sandbox or approvals)"
+        }
+    }
+}
+
+fn execution_report_policy_text(
+    report: Option<ExecutionReport>,
+    tools_root: Option<&Path>,
+) -> String {
+    match report {
+        None => "execution report unavailable (unknown)".to_owned(),
+        Some(ExecutionReport::None) => "workspace tools disabled".to_owned(),
+        Some(ExecutionReport::Container) => match tools_root {
+            Some(root) => format!(
+                "UNVALIDATED container tools at {} (workspace is writable; isolation is not established)",
+                root.display()
+            ),
+            None => "UNVALIDATED container tools (workspace unavailable)".to_owned(),
+        },
+        Some(report) => match report_permission_mode(report) {
+            Some(mode) => match tools_root {
+                Some(root) => format!(
+                    "real file tools + exec at {}; {}",
+                    root.display(),
+                    permission_mode_policy_text(mode)
+                ),
+                None => "local tools unavailable (workspace unavailable)".to_owned(),
+            },
+            None => "execution report unavailable (unknown)".to_owned(),
+        },
+    }
+}
+
 impl Frontend {
     fn new(session: SessionId) -> Self {
         Self {
@@ -1515,6 +1652,7 @@ impl Frontend {
             run_models: HashMap::new(),
             selection: None,
             execution: ExecutionMode::Local,
+            execution_report: None,
             backend_is_stdio: false,
             stdio_submit_model: false,
             stdio_config: None,
@@ -1541,11 +1679,13 @@ impl Frontend {
     /// Builds a frontend over the already-loaded startup configuration, so
     /// the interactive and headless paths share one load and one document.
     fn with_config(session: SessionId, config: SessionConfig) -> Self {
+        let execution_report = Some(backend::session_execution_report(&config));
         let mut front = Self {
             user_config: config.user_config,
             active_model: config.active_model,
             run_models: HashMap::new(),
             tool_network_access: config.settings.tools().network_access,
+            execution_report,
             ..Self::new(session)
         };
         front
@@ -1675,15 +1815,31 @@ impl Frontend {
         self.sync_live_binding();
         let message = {
             let selection = self.selection.as_ref().expect("selection attached");
-            let mut notice = selection.wiring_notice(tools_root, execution);
+            let provider = selection.provider_notice();
+            let tools = execution_report_policy_text(self.execution_report, tools_root);
+            let mut notice = format!("wiring: {provider}; {tools}");
             if tools_root.is_some() {
-                notice.push_str(if !self.tool_network_access {
-                    "; tool network disabled (providers unaffected)"
-                } else if execution == ExecutionMode::Container {
-                    "; tool network enabled (experimental public-egress gateway)"
-                } else {
-                    "; tool network enabled (host reachability)"
-                });
+                match (self.execution_report, self.tool_network_access) {
+                    (Some(ExecutionReport::Strict), true)
+                    | (Some(ExecutionReport::Development), true) => {
+                        notice.push_str("; tool network enabled (host reachability)")
+                    }
+                    (Some(ExecutionReport::Container), true) => notice
+                        .push_str("; tool network enabled (experimental public-egress gateway)"),
+                    (Some(ExecutionReport::Unrestricted), true) => {
+                        notice.push_str("; tool network enabled (OS networking permissions)")
+                    }
+                    (
+                        Some(
+                            ExecutionReport::Container
+                            | ExecutionReport::Strict
+                            | ExecutionReport::Development
+                            | ExecutionReport::Unrestricted,
+                        ),
+                        false,
+                    ) => notice.push_str("; tool network disabled (providers unaffected)"),
+                    _ => {}
+                }
             }
             notice
         };
@@ -4100,6 +4256,12 @@ async fn interactive(
                 options,
             )
             .map_err(|error| io::Error::other(format!("stdio backend failed to start: {error}")))?;
+            backend::validate_ready_execution(
+                &session_config,
+                launch.execution_set || launch.permission_mode.is_some(),
+                &ready,
+            )
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
             InProcessBackend::stdio(Arc::new(client), ready, session_config.clone())
         }
         None => {
@@ -8719,6 +8881,7 @@ mod cov_main_topup {
             workspace: Some(nxa_wire::WorkspaceInfo {
                 root: None,
                 execution: None,
+                report: None,
             }),
             ..old
         };
@@ -11488,8 +11651,9 @@ mod cov_live_wiring {
         );
         assert!(notice.contains("selected model (ghost); provider validated on submission"));
         assert!(!notice.contains("demo script"));
-        assert!(notice.contains("real file tools + sandboxed exec"));
-        assert!(notice.contains("writes/exec require approval"));
+        assert!(notice.contains("real file tools + exec at /project"));
+        assert!(notice.contains("approval and sandbox policy depends on permission mode"));
+        assert!(!notice.contains("writes/exec require approval"));
     }
 
     #[test]
@@ -11501,7 +11665,180 @@ mod cov_live_wiring {
         );
         assert!(notice.contains("UNVALIDATED container tools"));
         assert!(notice.contains("isolation is not established"));
-        assert!(!notice.contains("real file tools + sandboxed exec"));
+        assert!(!notice.contains("real file tools + exec"));
+    }
+
+    #[test]
+    fn execution_report_display_is_mode_accurate_and_never_infers_unknown() {
+        let root = std::path::Path::new("/project");
+        let strict = execution_report_policy_text(Some(ExecutionReport::Strict), Some(root));
+        assert!(strict.contains("permission_mode=strict"));
+        assert!(strict.contains("writes/exec require approval"));
+        assert!(strict.contains("sandbox required"));
+        assert!(!strict.contains("automatic project/temp"));
+
+        let development =
+            execution_report_policy_text(Some(ExecutionReport::Development), Some(root));
+        assert!(development.contains("permission_mode=development"));
+        assert!(development.contains("automatic project/temp"));
+        assert!(development.contains("sandboxed exec"));
+        assert!(development.contains("external paths require approval"));
+        assert!(!development.contains("writes/exec require approval"));
+
+        let unrestricted =
+            execution_report_policy_text(Some(ExecutionReport::Unrestricted), Some(root));
+        assert!(unrestricted.contains("permission_mode=unrestricted"));
+        assert!(unrestricted.contains("native file access and commands"));
+        assert!(unrestricted.contains("without sandbox or approvals"));
+        assert!(!unrestricted.contains("sandboxed exec"));
+        assert!(!unrestricted.contains("require approval"));
+
+        let container = execution_report_policy_text(Some(ExecutionReport::Container), Some(root));
+        assert!(container.contains("UNVALIDATED container tools"));
+        assert!(container.contains("isolation is not established"));
+        assert_eq!(
+            execution_report_policy_text(Some(ExecutionReport::None), Some(root)),
+            "workspace tools disabled"
+        );
+        let unknown = execution_report_policy_text(None, Some(root));
+        assert_eq!(unknown, "execution report unavailable (unknown)");
+        assert!(!unknown.contains("real file tools"));
+        assert!(!unknown.contains("container tools"));
+    }
+
+    fn report_config(
+        settings: nxa_config::EffectiveSettings,
+        execution: ExecutionMode,
+        root: Option<&str>,
+        strict_tools: bool,
+    ) -> SessionConfig {
+        let mut config = SessionConfig::local(
+            shared_user_config(UserConfig::default_config(), None),
+            settings,
+            None,
+        );
+        config.tools_root = root.map(std::path::PathBuf::from);
+        config.execution = execution;
+        config.strict_tools = strict_tools;
+        config
+    }
+
+    #[test]
+    fn effective_config_includes_resolved_execution_after_launch_validation() {
+        let defaults = || {
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[])
+                .expect("default settings load")
+        };
+        let doc = |config: &SessionConfig| -> serde_json::Value {
+            serde_json::from_str(&effective_config_json(config)).expect("effective JSON")
+        };
+        assert_eq!(
+            doc(&report_config(
+                defaults(),
+                ExecutionMode::Local,
+                Some("/project"),
+                false
+            ))["execution"],
+            serde_json::json!({"backend": "local", "permission_mode": "development"})
+        );
+        assert_eq!(
+            doc(&report_config(
+                defaults(),
+                ExecutionMode::Local,
+                Some("/project"),
+                true
+            ))["execution"],
+            serde_json::json!({"backend": "local", "permission_mode": "strict"})
+        );
+        assert_eq!(
+            doc(&report_config(
+                defaults(),
+                ExecutionMode::Container,
+                Some("/project"),
+                false
+            ))["execution"],
+            serde_json::json!({"backend": "container", "permission_mode": null})
+        );
+        assert_eq!(
+            doc(&report_config(
+                defaults(),
+                ExecutionMode::Local,
+                None,
+                false
+            ))["execution"],
+            serde_json::json!({"backend": "none", "permission_mode": null})
+        );
+
+        let directory = test_directory("effective-permission-mode");
+        let base = directory.join("base.json");
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"unrestricted"}}}}"#,
+        )
+        .expect("settings fixture writes");
+        let explicit =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, Some(&base), &[])
+                .expect("explicit settings load");
+        let explicit_doc = doc(&report_config(
+            explicit,
+            ExecutionMode::Local,
+            Some("/project"),
+            false,
+        ));
+        assert_eq!(
+            explicit_doc["execution"],
+            serde_json::json!({"backend": "local", "permission_mode": "unrestricted"})
+        );
+        assert_eq!(explicit_doc["tools"]["permission_mode"], "unrestricted");
+        std::fs::remove_dir_all(directory).expect("temporary directory removed");
+    }
+
+    #[test]
+    fn paired_display_uses_reported_execution_and_marks_unknown_without_inference() {
+        let defaults = || {
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[])
+                .expect("default settings load")
+        };
+        let config = report_config(defaults(), ExecutionMode::Local, Some("/project"), false);
+        let mut front = Frontend::with_config(
+            SessionId::new("sess-display").expect("valid session"),
+            config.clone(),
+        );
+        // Production keeps the presentation model and shared selection in
+        // sync; attach_live mirrors the presentation model into the binding.
+        front.active_model = Some("ghost".to_owned());
+        front.execution_report = Some(ExecutionReport::Unrestricted);
+        let selection =
+            RunSelection::from_handle(Arc::new(Mutex::new(selection_with(Some("ghost")))));
+        front.attach_live(
+            selection,
+            Some(std::path::Path::new("/project")),
+            ExecutionMode::Local,
+        );
+        let text = front.state.transcript().join("\n");
+        assert!(text.contains("selected model (ghost)"));
+        assert!(text.contains("permission_mode=unrestricted"));
+        assert!(text.contains("without sandbox or approvals"));
+        assert!(!text.contains("permission_mode=development"));
+
+        let mut unknown = Frontend::with_config(
+            SessionId::new("sess-unknown").expect("valid session"),
+            config,
+        );
+        unknown.active_model = Some("ghost".to_owned());
+        unknown.execution_report = None;
+        let selection =
+            RunSelection::from_handle(Arc::new(Mutex::new(selection_with(Some("ghost")))));
+        unknown.attach_live(
+            selection,
+            Some(std::path::Path::new("/project")),
+            ExecutionMode::Local,
+        );
+        let text = unknown.state.transcript().join("\n");
+        assert!(text.contains("execution report unavailable (unknown)"));
+        assert!(!text.contains("real file tools + exec"));
+        assert!(!text.contains("container tools"));
+        assert!(!text.contains("tool network"));
     }
 
     #[test]
@@ -12138,6 +12475,7 @@ mod cov_live_wiring {
         };
         apply_tui_launch_defaults(&mut configured, &launch);
         assert_eq!(configured.execution, ExecutionMode::Container);
+        assert!(!configured.execution_set);
         assert!(configured.strict_tools);
         assert_eq!(
             configured.tools_root.as_deref(),
@@ -12156,11 +12494,265 @@ mod cov_live_wiring {
         };
         apply_tui_launch_defaults(&mut explicit, &launch);
         assert_eq!(explicit.execution, ExecutionMode::Local);
+        assert!(explicit.execution_set);
         assert_eq!(
             explicit.tools_root.as_deref(),
             Some(std::path::Path::new("cli-workspace"))
         );
         assert!(explicit.strict_tools, "configuration may tighten tool mode");
+    }
+
+    #[test]
+    fn permission_mode_flags_are_single_and_resolve_explicit_only() {
+        let explicit = match parse_startup_args(&argv(&["--permission-mode", "unrestricted"])) {
+            StartupAction::Run(args) => args,
+            StartupAction::Help | StartupAction::Usage => panic!("valid mode parses"),
+        };
+        assert_eq!(explicit.permission_mode, Some(PermissionMode::Unrestricted));
+        for invalid in [
+            vec!["--permission-mode"],
+            vec!["--permission-mode", "normal"],
+            vec!["--permission-mode", "strict", "--permission-mode", "strict"],
+        ] {
+            assert!(
+                matches!(parse_startup_args(&argv(&invalid)), StartupAction::Usage),
+                "{invalid:?} must be usage"
+            );
+        }
+
+        let mut settings =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[]).unwrap();
+        let args = match parse_startup_args(&argv(&["--permission-mode", "unrestricted"])) {
+            StartupAction::Run(args) => args,
+            _ => panic!("explicit mode parses"),
+        };
+        let resolved = resolve_tui_permission_mode(&mut settings, &args, true);
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert_eq!(resolved.unwrap(), PermissionMode::Unrestricted);
+            assert_eq!(
+                settings.permission_mode(),
+                Some(PermissionMode::Unrestricted)
+            );
+        } else {
+            assert!(
+                resolved.is_err(),
+                "unsupported platform must reject Unrestricted"
+            );
+            assert_eq!(settings.permission_mode(), None);
+        }
+
+        let mut legacy =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[]).unwrap();
+        let strict = match parse_startup_args(&argv(&["--strict-tools"])) {
+            StartupAction::Run(args) => args,
+            _ => panic!("legacy strict parses"),
+        };
+        assert_eq!(
+            resolve_tui_permission_mode(&mut legacy, &strict, true).unwrap(),
+            PermissionMode::Strict
+        );
+        assert_eq!(
+            legacy.permission_mode(),
+            None,
+            "legacy strict is not converted into an explicit mode"
+        );
+
+        let mut no_network =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[]).unwrap();
+        no_network.override_tool_network(Some(false));
+        let error = resolve_tui_permission_mode(&mut no_network, &args, true)
+            .expect_err("offline Unrestricted must fail");
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert!(error.to_string().contains("network"), "{error}");
+        }
+    }
+
+    #[test]
+    fn configured_permission_modes_reject_conflicts_before_startup_and_printing() {
+        let directory = test_directory("permission-modes");
+        let base = directory.join("base.json");
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"development"}}}}"#,
+        )
+        .unwrap();
+        let mut conflict =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, Some(&base), &[]).unwrap();
+        let strict = match parse_startup_args(&argv(&["--strict-tools"])) {
+            StartupAction::Run(args) => args,
+            _ => panic!("strict flag parses"),
+        };
+        assert!(resolve_tui_permission_mode(&mut conflict, &strict, true).is_err());
+
+        let mut agreed =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, Some(&base), &[]).unwrap();
+        let explicit = match parse_startup_args(&argv(&["--permission-mode", "development"])) {
+            StartupAction::Run(args) => args,
+            _ => panic!("explicit mode parses"),
+        };
+        let resolved = resolve_tui_permission_mode(&mut agreed, &explicit, true);
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert_eq!(resolved.unwrap(), PermissionMode::Development);
+            assert_eq!(agreed.permission_mode(), Some(PermissionMode::Development));
+        } else {
+            assert!(
+                resolved.is_err(),
+                "unsupported platform must reject Development"
+            );
+            assert_eq!(agreed.permission_mode(), Some(PermissionMode::Development));
+        }
+
+        let mut container =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[]).unwrap();
+        let explicit_container = match parse_startup_args(&argv(&[
+            "--permission-mode",
+            "development",
+            "--execution",
+            "container",
+        ])) {
+            StartupAction::Run(args) => args,
+            _ => panic!("container mode parses"),
+        };
+        assert!(resolve_tui_permission_mode(&mut container, &explicit_container, false).is_err());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn launcher_mixed_legacy_strict_resolves_without_user_settings_and_forwards_strict() {
+        let directory = test_directory("mixed-legacy-strict");
+        let user_config_path = directory.join("config.json");
+        let base = directory.join("base.json");
+        let overlay = directory.join("overlay.json");
+        let workspace = directory.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace directory");
+        std::fs::write(
+            &user_config_path,
+            nxa_config::UserConfig::default_config().to_json(),
+        )
+        .expect("explicit user config fixture");
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+        )
+        .expect("strict base fixture");
+        std::fs::write(
+            &overlay,
+            r#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+        )
+        .expect("active overlay fixture");
+        let user_config = user_config_path.to_str().expect("UTF-8 path").to_owned();
+        let base = base.to_str().expect("UTF-8 path").to_owned();
+        let overlay = overlay.to_str().expect("UTF-8 path").to_owned();
+        let workspace = workspace.to_str().expect("UTF-8 path").to_owned();
+        let prepare = |extra: &[&str]| {
+            let mut flags = vec![
+                "--backend",
+                "stdio",
+                "--base-config",
+                base.as_str(),
+                "--config-overlay",
+                overlay.as_str(),
+                "--tools-root",
+                workspace.as_str(),
+            ];
+            flags.extend_from_slice(extra);
+            let StartupAction::Run(mut args) = parse_startup_args(&argv(&flags)) else {
+                panic!("launcher flags parse: {flags:?}");
+            };
+            let loaded = load_tui_configuration(
+                Some(user_config.clone()),
+                args.network_access,
+                args.base_config.clone(),
+                args.config_overlays.clone(),
+            )
+            .expect("launcher settings load with explicit fixture files");
+            let mut session = session_config_from_loaded(&loaded);
+            apply_tui_launch_defaults(&mut args, session.settings.launch());
+            session.tools_root = resolve_tools_root(args.tools_root.clone());
+            (loaded, args, session)
+        };
+        let child_args = |args: &StartupArgs, session: &SessionConfig| {
+            let launch = StdioLaunch {
+                child: PathBuf::from("/install/nxa-headless"),
+                entry: EntryPoint::Standalone,
+                config: Some(PathBuf::from(user_config.as_str())),
+                base_config: args.base_config.clone(),
+                config_overlays: args.config_overlays.clone(),
+                history: None,
+                diagnostics: None,
+                history_default: true,
+                diagnostics_default: true,
+                tools_root: session.tools_root.clone(),
+                strict_tools: args.strict_tools,
+                permission_mode: session.settings.permission_mode(),
+                execution: session.execution,
+                execution_set: args.execution_set,
+                gateway_image: session.gateway_image.clone(),
+                workload_image: session.workload_image.clone(),
+                network: args.network_access,
+            };
+            stdio_child_args(&launch)
+                .into_iter()
+                .map(|arg| arg.into_string().expect("UTF-8 child arg"))
+                .collect::<Vec<_>>()
+        };
+
+        let (loaded, args, mut session) = prepare(&[]);
+        assert!(loaded.settings().legacy_strict_tools_required());
+        assert_eq!(loaded.settings().launch().strict_tools, Some(false));
+        assert!(!args.strict_tools);
+        let resolved = resolve_tui_permission_mode(&mut session.settings, &args, true)
+            .expect("legacy mixed strict resolves");
+        assert_eq!(resolved, PermissionMode::Development);
+        assert_eq!(
+            session.settings.permission_mode(),
+            None,
+            "legacy-only layers must not synthesize an explicit mode"
+        );
+        session.strict_tools = resolved == PermissionMode::Strict;
+        let forwarded = child_args(&args, &session);
+        assert!(!forwarded.iter().any(|arg| arg == "--strict-tools"));
+        assert!(!forwarded.iter().any(|arg| arg == "--permission-mode"));
+
+        for mode in ["development", "unrestricted"] {
+            let (_, args, mut session) = prepare(&["--permission-mode", mode]);
+            let error = resolve_tui_permission_mode(&mut session.settings, &args, true)
+                .expect_err("strict legacy layer must reject explicit non-strict modes");
+            assert_eq!(
+                error.to_string(),
+                "permission mode conflicts with strict tools",
+                "{mode}"
+            );
+        }
+
+        let (_, args, mut session) = prepare(&["--strict-tools", "--network", "disabled"]);
+        let resolved = resolve_tui_permission_mode(&mut session.settings, &args, true)
+            .expect("legacy strict with disabled network remains valid");
+        assert_eq!(resolved, PermissionMode::Strict);
+        assert_eq!(session.settings.permission_mode(), None);
+        session.strict_tools = true;
+        let forwarded = child_args(&args, &session);
+        assert!(forwarded.iter().any(|arg| arg == "--strict-tools"));
+        assert!(!forwarded.iter().any(|arg| arg == "--permission-mode"));
+
+        let (_, args, mut session) = prepare(&["--permission-mode", "strict"]);
+        let resolved = resolve_tui_permission_mode(&mut session.settings, &args, true)
+            .expect("explicit strict resolves");
+        assert_eq!(resolved, PermissionMode::Strict);
+        assert_eq!(
+            session.settings.permission_mode(),
+            Some(PermissionMode::Strict)
+        );
+        session.strict_tools = true;
+        let forwarded = child_args(&args, &session);
+        assert!(
+            forwarded
+                .windows(2)
+                .any(|pair| pair[0] == "--permission-mode" && pair[1] == "strict")
+        );
+        assert!(!forwarded.iter().any(|arg| arg == "--strict-tools"));
+
+        std::fs::remove_dir_all(directory).expect("temporary directory removed");
     }
 }
 
@@ -12361,7 +12953,9 @@ mod stdio_backend_tests {
             diagnostics_default: false,
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: true,
+            permission_mode: None,
             execution: ExecutionMode::Local,
+            execution_set: false,
             gateway_image: None,
             workload_image: None,
             network: Some(false),
@@ -12410,7 +13004,9 @@ mod stdio_backend_tests {
             diagnostics_default: false,
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: true,
+            permission_mode: None,
             execution: ExecutionMode::Local,
+            execution_set: false,
             gateway_image: None,
             workload_image: None,
             network: None,
@@ -12433,6 +13029,45 @@ mod stdio_backend_tests {
     }
 
     #[test]
+    fn explicit_permission_mode_is_forwarded_without_synthesizing_legacy_strict() {
+        let launch = StdioLaunch {
+            child: PathBuf::from("/install/nxa-headless"),
+            entry: EntryPoint::Standalone,
+            config: None,
+            base_config: None,
+            config_overlays: Vec::new(),
+            history: None,
+            diagnostics: None,
+            history_default: false,
+            diagnostics_default: false,
+            tools_root: Some(PathBuf::from("/workspace")),
+            strict_tools: false,
+            permission_mode: Some(PermissionMode::Strict),
+            execution: ExecutionMode::Local,
+            execution_set: false,
+            gateway_image: None,
+            workload_image: None,
+            network: None,
+        };
+        let args: Vec<String> = stdio_child_args(&launch)
+            .into_iter()
+            .map(|arg| arg.into_string().expect("test arguments are UTF-8"))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--stdio",
+                "--tools-root",
+                "/workspace",
+                "--permission-mode",
+                "strict",
+                "--local-reasoning",
+            ]
+        );
+        assert!(!args.iter().any(|arg| arg == "--strict-tools"));
+    }
+
+    #[test]
     fn container_launch_settings_map_to_execution_and_image_flags() {
         let launch = StdioLaunch {
             child: PathBuf::from("/install/nxa-headless"),
@@ -12446,7 +13081,9 @@ mod stdio_backend_tests {
             diagnostics_default: false,
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: false,
+            permission_mode: None,
             execution: ExecutionMode::Container,
+            execution_set: true,
             gateway_image: Some("sha256:gateway".to_owned()),
             workload_image: Some("sha256:workload".to_owned()),
             network: Some(true),
@@ -12471,6 +13108,54 @@ mod stdio_backend_tests {
                 "enabled",
                 "--local-reasoning",
             ]
+        );
+    }
+
+    #[test]
+    fn explicit_local_execution_override_is_forwarded_while_legacy_argv_is_preserved() {
+        let mut launch = StdioLaunch {
+            child: PathBuf::from("/install/nxa-headless"),
+            entry: EntryPoint::Standalone,
+            config: None,
+            base_config: None,
+            config_overlays: Vec::new(),
+            history: None,
+            diagnostics: None,
+            history_default: false,
+            diagnostics_default: false,
+            tools_root: Some(PathBuf::from("/workspace")),
+            strict_tools: false,
+            permission_mode: None,
+            execution: ExecutionMode::Local,
+            execution_set: true,
+            gateway_image: None,
+            workload_image: None,
+            network: None,
+        };
+        let args: Vec<String> = stdio_child_args(&launch)
+            .into_iter()
+            .map(|arg| arg.into_string().expect("test arguments are UTF-8"))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--stdio",
+                "--tools-root",
+                "/workspace",
+                "--execution",
+                "local",
+                "--local-reasoning",
+            ]
+        );
+        launch.execution_set = false;
+        let legacy: Vec<String> = stdio_child_args(&launch)
+            .into_iter()
+            .map(|arg| arg.into_string().expect("test arguments are UTF-8"))
+            .collect();
+        assert_eq!(
+            legacy,
+            ["--stdio", "--tools-root", "/workspace", "--local-reasoning",],
+            "legacy/default local startup keeps its existing child argv"
         );
     }
 

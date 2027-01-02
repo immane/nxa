@@ -58,22 +58,10 @@ impl ToolPort for Local {
             return reply(Err("invalid command"), context);
         };
         match args.get("background") {
-            None => self.exec.execute(call, context),
+            None => SandboxedExecutor::outcome(self.foreground(call, context, &args), context),
             Some(Value::Bool(false)) => {
                 args.as_object_mut().unwrap().remove("background");
-                let Ok(args) = nxa_core::NormalizedArgs::new(args.to_string()) else {
-                    return reply(Err("invalid command"), context);
-                };
-                self.exec.execute(
-                    &ToolCall::new(
-                        call.run().clone(),
-                        call.turn().clone(),
-                        call.call().clone(),
-                        call.tool().clone(),
-                        args,
-                    ),
-                    context,
-                )
+                SandboxedExecutor::outcome(self.foreground(call, context, &args), context)
             }
             Some(Value::Bool(true)) => reply(self.start(call, context, &args), context),
             _ => reply(Err("invalid background flag"), context),

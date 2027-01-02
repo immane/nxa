@@ -31,11 +31,14 @@ use nxa_bootstrap::session::{
     HelperRegistration, SessionAssembly, SessionBuildError, SessionBuildErrorKind,
     SessionToolsRequest, ToolsMode, prepare_provider, restore_history,
 };
-use nxa_bootstrap::{BootstrapError, LaunchRequest, LoadedConfiguration, open_workspace_history};
+use nxa_bootstrap::{
+    BootstrapError, LaunchRequest, LoadedConfiguration, ServerToolsMode, open_workspace_history,
+};
 use nxa_config::{
-    ConfigError, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
-    TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
-    TUI_SHARED_STORE_ENV, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
+    ConfigError, EffectiveSettings, ExecutionMode, PermissionMode, ProtocolKind, ProviderProfile,
+    ProviderSettings, SettingsProfile, TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV,
+    TUI_SHARED_PROJECTS_ENV, TUI_SHARED_STORE_ENV, ToolsSettings, UpdateError, UserConfig,
+    parse_tool_network,
 };
 #[cfg(any(test, feature = "testing"))]
 use nxa_core::ToolRegistration;
@@ -66,7 +69,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 /// Static usage text for interactive-mode argument failures.
-pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR|--history-default] [--local-reasoning] [--diagnostics-log FILE|--diagnostics-default]";
+pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--permission-mode strict|development|unrestricted] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR|--history-default] [--local-reasoning] [--diagnostics-log FILE|--diagnostics-default]";
 
 /// Maximum live sessions advertised by `ready`.
 pub const MAX_SESSIONS: usize = 8;
@@ -102,6 +105,8 @@ const TASK_VIEWS_CAPABILITY: &str = "task-views-v1";
 const TASK_VIEWS_UNAVAILABLE_CODE: &str = "task-views-unavailable";
 const TASK_VIEWS_UNAVAILABLE_MESSAGE: &str = "task views are unavailable";
 
+const UNRESTRICTED_WARNING: &str = "SECURITY WARNING: unrestricted native execution bypasses sandbox isolation and can access the operator's files and inherited environment.";
+
 /// Parsed `--stdio` options.
 #[derive(Debug, Default)]
 struct Options {
@@ -110,6 +115,7 @@ struct Options {
     config_overlays: Vec<PathBuf>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
+    permission_mode: Option<PermissionMode>,
     execution: Option<ExecutionMode>,
     /// Effective image references after startup resolution; each is an
     /// immutable local `sha256:` image ID.
@@ -153,18 +159,8 @@ fn run_impl(args: &[String], #[cfg(any(test, feature = "testing"))] fixtures: bo
             return 2;
         }
     };
-    if let Err(failure) = validate_container_startup(&mut options) {
-        let detail = match failure.detail {
-            Some(detail) => format!("{}: {detail}", failure.message),
-            None => failure.message.to_owned(),
-        };
-        write_stderr_line(&format!("nxa-headless: startup failed: {detail}"));
-        write_direct(&Frame::ProtocolError {
-            code: "startup-failed".to_owned(),
-            message: Some(failure.message.to_owned()),
-            supported: None,
-        });
-        return 1;
+    if let Err(failure) = validate_container_cli_selection(&options) {
+        return startup_failure_exit(failure);
     }
     let history_requested = options.history.is_some() || options.history_default;
     if options.diagnostics_default {
@@ -180,15 +176,47 @@ fn run_impl(args: &[String], #[cfg(any(test, feature = "testing"))] fixtures: bo
     let loaded = match load_configuration(&options) {
         Ok(loaded) => loaded,
         Err(error) => {
-            write_stderr_line(&format!("nxa-headless: startup failed: {error:?}"));
+            let (detail, message) = match &error {
+                BootstrapError::PermissionMode(message) => {
+                    ((*message).to_owned(), (*message).to_owned())
+                }
+                other => (format!("{other:?}"), "startup failed".to_owned()),
+            };
+            write_stderr_line(&format!("nxa-headless: startup failed: {detail}"));
             write_direct(&Frame::ProtocolError {
                 code: "startup-failed".to_owned(),
-                message: Some("startup failed".to_owned()),
+                message: Some(message),
                 supported: None,
             });
             return 1;
         }
     };
+    options.execution = Some(effective_execution(loaded.settings(), options.execution));
+    options.strict_tools = effective_strict_tools(loaded.settings(), options.strict_tools);
+    if options.execution == Some(ExecutionMode::Container) {
+        // Match TUI startup defaults: configured images are used only when
+        // container execution was actually resolved and CLI flags are absent.
+        if options.gateway_image.is_none() {
+            options.gateway_image = loaded.config().gateway_image().map(str::to_owned);
+        }
+        if options.workload_image.is_none() {
+            options.workload_image = loaded.config().workload_image().map(str::to_owned);
+        }
+    }
+    if let Err(failure) = validate_container_selection(&options) {
+        return startup_failure_exit(failure);
+    }
+    if let Err(failure) = resolve_container_images(&mut options) {
+        return startup_failure_exit(failure);
+    }
+    let execution = options.execution.unwrap_or(ExecutionMode::Local);
+    let effective_mode = effective_permission_mode(
+        loaded.settings(),
+        options.strict_tools,
+        execution,
+        options.tools_root.as_deref(),
+    );
+    report_permission_mode(loaded.settings(), execution, effective_mode);
 
     let (diagnostics, diagnostics_failed) = match options.diagnostics_log.as_deref() {
         None => (None, false),
@@ -314,6 +342,7 @@ fn run_impl(args: &[String], #[cfg(any(test, feature = "testing"))] fixtures: bo
         shared.history.is_some(),
         shared.workspace_root.clone(),
         shared.execution,
+        shared.permission_mode,
     )) {
         Handshake::Ready => {}
         Handshake::Exit(code) => return code,
@@ -380,6 +409,13 @@ fn parse_args(
                 }
                 options.strict_tools = true;
                 index += 1;
+            }
+            "--permission-mode" => {
+                if options.permission_mode.is_some() {
+                    return Err(());
+                }
+                let value = next_value(args, &mut index)?;
+                options.permission_mode = Some(PermissionMode::parse(&value).ok_or(())?);
             }
             "--execution" => {
                 if options.execution.is_some() {
@@ -461,6 +497,8 @@ fn parse_args(
 const CONTAINER_WORKSPACE_REQUIRED: &str =
     "container execution requires an available workspace directory";
 const CONTAINER_STRICT_REFUSED: &str = "container execution cannot be combined with --strict-tools";
+const CONTAINER_PERMISSION_MODE_REFUSED: &str =
+    "container execution cannot be combined with --permission-mode";
 const CONTAINER_IMAGES_REQUIRED: &str = "container execution requires gateway and workload images; configure them in user config or pass --gateway-image and --container-image";
 const CONTAINER_IMAGES_LOCAL_ONLY: &str = "container images require --execution container";
 #[cfg(all(unix, feature = "container"))]
@@ -480,14 +518,24 @@ fn startup_failure(message: &'static str) -> StartupFailure {
     }
 }
 
-/// Validates the same container launch rules as the in-process TUI and
-/// resolves both local image references to immutable `sha256:` IDs. The
-/// resolved IDs are stored back in `options` for session assembly.
-fn validate_container_startup(options: &mut Options) -> Result<(), StartupFailure> {
+fn startup_failure_exit(failure: StartupFailure) -> i32 {
+    let detail = match failure.detail {
+        Some(detail) => format!("{}: {detail}", failure.message),
+        None => failure.message.to_owned(),
+    };
+    write_stderr_line(&format!("nxa-headless: startup failed: {detail}"));
+    write_direct(&Frame::ProtocolError {
+        code: "startup-failed".to_owned(),
+        message: Some(failure.message.to_owned()),
+        supported: None,
+    });
+    1
+}
+
+/// Rejects container CLI selections that need no configuration or image
+/// lookup before the settings layers have been loaded.
+fn validate_container_cli_selection(options: &Options) -> Result<(), StartupFailure> {
     if options.execution != Some(ExecutionMode::Container) {
-        if options.gateway_image.is_some() || options.workload_image.is_some() {
-            return Err(startup_failure(CONTAINER_IMAGES_LOCAL_ONLY));
-        }
         return Ok(());
     }
     if options.tools_root.is_none() {
@@ -496,11 +544,44 @@ fn validate_container_startup(options: &mut Options) -> Result<(), StartupFailur
     if options.strict_tools {
         return Err(startup_failure(CONTAINER_STRICT_REFUSED));
     }
+    if options.permission_mode.is_some() {
+        return Err(startup_failure(CONTAINER_PERMISSION_MODE_REFUSED));
+    }
+    Ok(())
+}
+
+/// Validates the complete resolved launch selection before image resolution
+/// can consult a backend peer.
+fn validate_container_selection(options: &Options) -> Result<(), StartupFailure> {
+    if options.execution != Some(ExecutionMode::Container) {
+        if options.gateway_image.is_some() || options.workload_image.is_some() {
+            return Err(startup_failure(CONTAINER_IMAGES_LOCAL_ONLY));
+        }
+        return Ok(());
+    }
+    if !options.tools_root.as_deref().is_some_and(Path::is_dir) {
+        return Err(startup_failure(CONTAINER_WORKSPACE_REQUIRED));
+    }
+    if options.strict_tools {
+        return Err(startup_failure(CONTAINER_STRICT_REFUSED));
+    }
+    if options.permission_mode.is_some() {
+        return Err(startup_failure(CONTAINER_PERMISSION_MODE_REFUSED));
+    }
     if options.gateway_image.is_none() || options.workload_image.is_none() {
         return Err(startup_failure(CONTAINER_IMAGES_REQUIRED));
     }
     if !cfg!(all(unix, feature = "container")) {
         return Err(startup_failure(CONTAINER_FEATURE_DISABLED));
+    }
+    Ok(())
+}
+
+/// Resolves both local image references to immutable `sha256:` IDs. The
+/// resolved IDs are stored back in `options` for session assembly.
+fn resolve_container_images(options: &mut Options) -> Result<(), StartupFailure> {
+    if options.execution != Some(ExecutionMode::Container) {
+        return Ok(());
     }
     #[cfg(all(unix, feature = "container"))]
     {
@@ -571,8 +652,13 @@ fn load_configuration(options: &Options) -> Result<LoadedConfiguration, Bootstra
         network_access: options.network_access,
         windows_beta: false,
         port: None,
-        tools: None,
+        tools: Some(if options.tools_root.is_some() {
+            ServerToolsMode::Real
+        } else {
+            ServerToolsMode::Disabled
+        }),
         strict_tools: options.strict_tools,
+        permission_mode: options.permission_mode,
         tools_root: options.tools_root.as_ref().map(|p| p.display().to_string()),
         execution: options.execution,
         gateway_image: options.gateway_image.clone(),
@@ -587,6 +673,79 @@ fn load_configuration(options: &Options) -> Result<LoadedConfiguration, Bootstra
         write_stderr_line(&format!("nxa-headless: note: {notice}"));
     }
     Ok(loaded)
+}
+
+fn effective_execution(
+    settings: &EffectiveSettings,
+    cli_execution: Option<ExecutionMode>,
+) -> ExecutionMode {
+    cli_execution.unwrap_or(match settings.launch().execution {
+        Some(ExecutionMode::Container) => ExecutionMode::Container,
+        Some(ExecutionMode::Local) | None => ExecutionMode::Local,
+    })
+}
+
+fn effective_strict_tools(settings: &EffectiveSettings, cli_strict: bool) -> bool {
+    match settings.permission_mode() {
+        Some(PermissionMode::Strict) => true,
+        Some(_) => false,
+        None => cli_strict || settings.launch().strict_tools == Some(true),
+    }
+}
+
+/// The effective local permission mode, or `None` when local tools are not
+/// enabled. Explicit selections come from the bootstrap-resolved settings;
+/// legacy startup keeps its existing strict CLI/settings behavior.
+fn effective_permission_mode(
+    settings: &EffectiveSettings,
+    cli_strict: bool,
+    execution: ExecutionMode,
+    tools_root: Option<&Path>,
+) -> Option<PermissionMode> {
+    (execution == ExecutionMode::Local && tools_root.is_some()).then(|| {
+        settings
+            .permission_mode()
+            .unwrap_or(if effective_strict_tools(settings, cli_strict) {
+                PermissionMode::Strict
+            } else {
+                PermissionMode::Development
+            })
+    })
+}
+
+fn execution_report(
+    execution: ExecutionMode,
+    permission_mode: Option<PermissionMode>,
+    workspace_root: Option<&str>,
+) -> nxa_wire::ExecutionReport {
+    match execution {
+        ExecutionMode::Container => nxa_wire::ExecutionReport::Container,
+        ExecutionMode::Local if workspace_root.is_none() => nxa_wire::ExecutionReport::None,
+        ExecutionMode::Local => match permission_mode.unwrap_or(PermissionMode::Development) {
+            PermissionMode::Strict => nxa_wire::ExecutionReport::Strict,
+            PermissionMode::Development => nxa_wire::ExecutionReport::Development,
+            PermissionMode::Unrestricted => nxa_wire::ExecutionReport::Unrestricted,
+        },
+    }
+}
+
+fn report_permission_mode(
+    settings: &EffectiveSettings,
+    execution: ExecutionMode,
+    permission_mode: Option<PermissionMode>,
+) {
+    write_stderr_line(&format!(
+        "nxa-headless: tool network {} ({execution:?}; permission_mode={})",
+        if settings.tools().network_access {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        permission_mode.map_or("null", PermissionMode::as_str)
+    ));
+    if permission_mode == Some(PermissionMode::Unrestricted) {
+        write_stderr_line(UNRESTRICTED_WARNING);
+    }
 }
 
 fn write_stderr_line(line: &str) {
@@ -637,6 +796,7 @@ async fn handshake(
     history: bool,
     workspace_root: Option<String>,
     execution: ExecutionMode,
+    permission_mode: Option<PermissionMode>,
 ) -> Handshake {
     let first = match tokio::time::timeout(timeout, inbound.recv()).await {
         Ok(Some(inbound)) => inbound,
@@ -669,6 +829,7 @@ async fn handshake(
                 "project-complete".to_owned(),
                 "diagnostics".to_owned(),
                 "steer-v1".to_owned(),
+                "execution-report-v1".to_owned(),
             ];
             if history {
                 capabilities.push("history".to_owned());
@@ -688,6 +849,11 @@ async fn handshake(
                     max_sessions: MAX_SESSIONS as u64,
                 },
                 workspace: Some(nxa_wire::WorkspaceInfo {
+                    report: Some(execution_report(
+                        execution,
+                        permission_mode,
+                        workspace_root.as_deref(),
+                    )),
                     root: workspace_root,
                     execution: Some(
                         match execution {
@@ -749,6 +915,7 @@ struct Shared {
     /// Canonical tools root advertised by `ready`, or `None`.
     workspace_root: Option<String>,
     strict_tools: bool,
+    permission_mode: Option<PermissionMode>,
     execution: ExecutionMode,
     /// Resolved immutable gateway image when execution is container.
     gateway_image: Option<String>,
@@ -918,6 +1085,14 @@ impl Shared {
             .and_then(|root| root.to_str().map(str::to_owned));
         #[cfg(not(unix))]
         let workspace_root = canonical_tools_root(options.tools_root.as_deref());
+        let execution = effective_execution(loaded.settings(), options.execution);
+        let strict_tools = effective_strict_tools(loaded.settings(), options.strict_tools);
+        let permission_mode = effective_permission_mode(
+            loaded.settings(),
+            options.strict_tools,
+            execution,
+            options.tools_root.as_deref(),
+        );
         Self {
             config: Mutex::new(ConfigState {
                 config: loaded.config().clone(),
@@ -932,8 +1107,9 @@ impl Shared {
             exploration_models: loaded.settings().server().exploration_models.clone(),
             tools_root: options.tools_root.clone(),
             workspace_root,
-            strict_tools: options.strict_tools,
-            execution: options.execution.unwrap_or(ExecutionMode::Local),
+            strict_tools,
+            permission_mode,
+            execution,
             gateway_image: options.gateway_image.clone(),
             workload_image: options.workload_image.clone(),
             #[cfg(any(test, feature = "testing"))]
@@ -979,6 +1155,7 @@ impl Shared {
             exploration_models: self.exploration_models.clone(),
             tools_root: self.tools_root.clone(),
             strict_tools: self.strict_tools,
+            permission_mode: self.permission_mode,
             execution: self.execution,
             gateway_image: self.gateway_image.clone(),
             workload_image: self.workload_image.clone(),
@@ -1484,16 +1661,11 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
     if context.pending.contains(&id) {
         send_control(
             context,
-            reply(
+            rejected(
                 &id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::InvalidInput,
-                    "duplicate-request",
-                    "request id is already in flight",
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
+                ErrorCategory::InvalidInput,
+                "duplicate-request",
+                "request id is already in flight",
             ),
         )
         .await;
@@ -1534,16 +1706,11 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
         }
         let frame = match op {
             Some(op) => process_op(&shared, &request_id, op).await,
-            None => reply(
+            None => rejected(
                 &request_id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::UnsupportedCapability,
-                    "unsupported",
-                    "request operation is not supported",
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
+                ErrorCategory::UnsupportedCapability,
+                "unsupported",
+                "request operation is not supported",
             ),
         };
         let _ = context_control.send(WriterMsg::Frame(frame)).await;
@@ -1585,10 +1752,9 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
             text,
         } => steer(shared, id, &session, &run, request, &text).await,
         Op::Cancel(command) => {
-            let Some((session, entry)) = session_for_run(shared, &command.run) else {
+            let Some((_, entry)) = session_for_run(shared, &command.run) else {
                 return stale_reply(id, "run is unknown");
             };
-            let _ = session;
             let response = entry.runtime.cancel(command).await;
             response_reply(id, response, None)
         }
@@ -1646,16 +1812,11 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
 }
 
 fn task_views_unavailable(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::UnsupportedCapability,
-            TASK_VIEWS_UNAVAILABLE_CODE,
-            TASK_VIEWS_UNAVAILABLE_MESSAGE,
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::UnsupportedCapability,
+        TASK_VIEWS_UNAVAILABLE_CODE,
+        TASK_VIEWS_UNAVAILABLE_MESSAGE,
     )
 }
 
@@ -1664,16 +1825,11 @@ fn task_views_unavailable(id: &str) -> Value {
     any(target_os = "macos", target_os = "linux")
 ))]
 fn task_request_invalid(id: &str, message: &'static str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::InvalidInput,
-            "invalid-task-request",
-            message,
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::InvalidInput,
+        "invalid-task-request",
+        message,
     )
 }
 
@@ -1731,16 +1887,11 @@ fn skills_preview(shared: &Arc<Shared>, id: &str, skill: &str) -> Value {
                 Some(nxa_wire::encode_skill_preview(&preview)),
             )
         }
-        Err(SkillPreviewError::InvalidId) => reply(
+        Err(SkillPreviewError::InvalidId) => rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "invalid-skill",
-                "skill identity is invalid",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::InvalidInput,
+            "invalid-skill",
+            "skill identity is invalid",
         ),
         Err(SkillPreviewError::Unavailable) => reply(
             id,
@@ -1772,16 +1923,11 @@ fn skills_preview(_shared: &Arc<Shared>, id: &str, _skill: &str) -> Value {
 }
 
 fn skills_unavailable(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::StorageFailure,
-            "skills-unavailable",
-            "skills could not be read",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::StorageFailure,
+        "skills-unavailable",
+        "skills could not be read",
     )
 }
 
@@ -1844,6 +1990,7 @@ fn task_views_eligible(shared: &Shared) -> bool {
         return false;
     }
     !shared.strict_tools
+        && shared.permission_mode == Some(PermissionMode::Development)
         && shared.execution == ExecutionMode::Local
         && shared
             .tools_root
@@ -2026,16 +2173,11 @@ fn task_inspect_error(id: &str, message: &'static str) -> Value {
         | "cursor beyond stream" => task_request_invalid(id, message),
         message if message == TASK_VIEWS_UNAVAILABLE_MESSAGE => task_views_unavailable(id),
         "session closed" | "inactive task scope" => task_views_unavailable(id),
-        _ => reply(
+        _ => rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::Internal,
-                "task-inspect-failed",
-                "task inspection failed",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::Internal,
+            "task-inspect-failed",
+            "task inspection failed",
         ),
     }
 }
@@ -2135,6 +2277,7 @@ struct CreatePlan {
     exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
+    permission_mode: Option<PermissionMode>,
     execution: ExecutionMode,
     /// Only read when the `container` feature is enabled.
     #[allow(dead_code)]
@@ -2683,6 +2826,7 @@ impl CreatePlan {
             exploration_models,
             tools_root,
             strict_tools,
+            permission_mode,
             execution,
             gateway_image: _gateway_image,
             workload_image: _workload_image,
@@ -2766,15 +2910,31 @@ impl CreatePlan {
                 let disabled = !live_provider;
                 #[cfg(any(test, feature = "testing"))]
                 let disabled = scripted_provider || disabled;
-                match tools_root.as_deref() {
-                    Some(root) if strict_tools => ToolsMode::RealFiles {
+                match (tools_root.as_deref(), permission_mode) {
+                    #[cfg(unix)]
+                    (Some(root), Some(PermissionMode::Unrestricted)) => ToolsMode::Unrestricted {
                         root: root.to_owned(),
                     },
-                    Some(root) => ToolsMode::Development {
+                    #[cfg(not(unix))]
+                    (Some(_), Some(PermissionMode::Unrestricted)) => {
+                        return Err(CreateFailure::invalid(
+                            "explicit unrestricted permission mode is unavailable on this platform",
+                        ));
+                    }
+                    (Some(root), Some(PermissionMode::Strict)) => ToolsMode::RealFiles {
                         root: root.to_owned(),
                     },
-                    None if disabled => ToolsMode::Disabled,
-                    None => {
+                    (Some(root), Some(PermissionMode::Development)) => ToolsMode::Development {
+                        root: root.to_owned(),
+                    },
+                    (Some(root), None) if strict_tools => ToolsMode::RealFiles {
+                        root: root.to_owned(),
+                    },
+                    (Some(root), None) => ToolsMode::Development {
+                        root: root.to_owned(),
+                    },
+                    (None, _) if disabled => ToolsMode::Disabled,
+                    (None, _) => {
                         return Err(CreateFailure::invalid("session tools require --tools-root"));
                     }
                 }
@@ -2857,6 +3017,9 @@ impl CreatePlan {
             let live_handle: Arc<LiveRunProvider> = Arc::clone(live);
             let models: Arc<dyn nxa_bootstrap::delegation::ChildModels> = live_handle;
             let controls = nxa_bootstrap::delegation::Controls::new(handle, models, reads);
+            // v1 Helpers are read-only project readers. A writable Helper
+            // edit schema is never installed on this transport, including
+            // under Unrestricted operator selection.
             let registration = HelperRegistration {
                 tools: controls.registrations(),
                 note: nxa_bootstrap::delegation::DELEGATION_NOTE,
@@ -2902,17 +3065,7 @@ impl CreatePlan {
 }
 
 fn create_failure(id: &str, error: CreateFailure) -> Value {
-    reply(
-        id,
-        CommandReply::Rejected,
-        Some(static_error(
-            error.category,
-            "session-create-failed",
-            error.message,
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
-    )
+    rejected(id, error.category, "session-create-failed", error.message)
 }
 
 async fn forward_event(
@@ -3141,16 +3294,11 @@ async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> V
         return stale_reply(id, "session is unknown");
     };
     if shared.active.has_session(session) {
-        return reply(
+        return rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "run-active",
-                "session has an active run",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::InvalidInput,
+            "run-active",
+            "session has an active run",
         );
     }
     // A successful parent may leave explicit-only children running. No
@@ -3187,16 +3335,11 @@ async fn steer(
     text: &str,
 ) -> Value {
     if text.is_empty() || text.len() > nxa_core::commands::MAX_INPUT_BYTES {
-        return reply(
+        return rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "invalid-steer-request",
-                "steering input is invalid",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::InvalidInput,
+            "invalid-steer-request",
+            "steering input is invalid",
         );
     }
     // Ownership is exact: the active run must belong to this live session.
@@ -3236,16 +3379,11 @@ async fn submit(
         #[cfg(any(test, feature = "testing"))]
         (None, _) if shared.scripted_provider => None,
         _ => {
-            return reply(
+            return rejected(
                 id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::InvalidInput,
-                    "no-model",
-                    NO_MODEL_MESSAGE,
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
+                ErrorCategory::InvalidInput,
+                "no-model",
+                NO_MODEL_MESSAGE,
             );
         }
     };
@@ -3254,16 +3392,11 @@ async fn submit(
         Some(skill) => match load_skill(shared, skill) {
             Ok(body) => Some((skill.to_owned(), body)),
             Err(message) => {
-                return reply(
+                return rejected(
                     id,
-                    CommandReply::Rejected,
-                    Some(static_error(
-                        ErrorCategory::InvalidInput,
-                        "skill-unavailable",
-                        message,
-                        RetryGuidance::DoNotRetry,
-                    )),
-                    None,
+                    ErrorCategory::InvalidInput,
+                    "skill-unavailable",
+                    message,
                 );
             }
         },
@@ -3577,16 +3710,11 @@ fn history_status(shared: &Arc<Shared>, id: &str) -> Value {
 }
 
 fn already_open_reply(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::InvalidInput,
-            "already-open",
-            "session is already open",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::InvalidInput,
+        "already-open",
+        "session is already open",
     )
 }
 
@@ -3594,16 +3722,11 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     if shared.history.is_none() {
         return history_unavailable(id);
     }
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::UnsupportedCapability,
-            "migration-required",
-            "unified history does not support legacy import",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::UnsupportedCapability,
+        "migration-required",
+        "unified history does not support legacy import",
     )
 }
 
@@ -3620,30 +3743,20 @@ async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> V
 }
 
 fn history_unavailable(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::UnsupportedCapability,
-            "history-unavailable",
-            "history is not enabled",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::UnsupportedCapability,
+        "history-unavailable",
+        "history is not enabled",
     )
 }
 
 fn history_failure(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::StorageFailure,
-            "history-unavailable",
-            "history operation failed",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::StorageFailure,
+        "history-unavailable",
+        "history operation failed",
     )
 }
 
@@ -3733,6 +3846,26 @@ fn config_reply(
     )
 }
 
+fn config_rejected(
+    id: &str,
+    state: &ConfigState,
+    category: ErrorCategory,
+    code: &'static str,
+    message: &'static str,
+) -> Value {
+    config_reply(
+        id,
+        state,
+        CommandReply::Rejected,
+        Some(static_error(
+            category,
+            code,
+            message,
+            RetryGuidance::DoNotRetry,
+        )),
+    )
+}
+
 fn config_get(shared: &Arc<Shared>, id: &str) -> Value {
     let state = shared.config.lock().expect("configuration lockable");
     config_reply(id, &state, CommandReply::Accepted, None)
@@ -3750,16 +3883,12 @@ fn config_reload(shared: &Arc<Shared>, id: &str) -> Value {
         None => Ok(None),
     };
     let Ok(Some(config)) = loaded else {
-        return config_reply(
+        return config_rejected(
             id,
             &state,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::StorageFailure,
-                "config-reload-failed",
-                "configuration could not be reloaded",
-                RetryGuidance::DoNotRetry,
-            )),
+            ErrorCategory::StorageFailure,
+            "config-reload-failed",
+            "configuration could not be reloaded",
         );
     };
     if config != state.config {
@@ -3823,27 +3952,19 @@ fn config_change_reply(
 ) -> Value {
     match outcome {
         Ok(()) => config_reply(id, state, CommandReply::Accepted, None),
-        Err(ConfigApplyError::UnknownModel) => config_reply(
+        Err(ConfigApplyError::UnknownModel) => config_rejected(
             id,
             state,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "unknown-model",
-                "selected model is unknown",
-                RetryGuidance::DoNotRetry,
-            )),
+            ErrorCategory::InvalidInput,
+            "unknown-model",
+            "selected model is unknown",
         ),
-        Err(ConfigApplyError::SaveFailed) => config_reply(
+        Err(ConfigApplyError::SaveFailed) => config_rejected(
             id,
             state,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::StorageFailure,
-                "config-save-failed",
-                "configuration could not be saved",
-                RetryGuidance::DoNotRetry,
-            )),
+            ErrorCategory::StorageFailure,
+            "config-save-failed",
+            "configuration could not be saved",
         ),
     }
 }
@@ -3923,6 +4044,20 @@ fn reply(id: &str, reply: CommandReply, error: Option<WireError>, result: Option
         error,
         result,
     })
+}
+
+fn rejected(id: &str, category: ErrorCategory, code: &'static str, message: &'static str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            category,
+            code,
+            message,
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
 }
 
 fn static_error(
@@ -5243,6 +5378,15 @@ mod tests {
         assert!(!task_views_eligible(&make(&|options: &mut Options| {
             options.strict_tools = true;
         })));
+        assert!(task_views_eligible(&make(&|options: &mut Options| {
+            options.permission_mode = Some(PermissionMode::Development);
+        })));
+        assert!(!task_views_eligible(&make(&|options: &mut Options| {
+            options.permission_mode = Some(PermissionMode::Strict);
+        })));
+        assert!(!task_views_eligible(&make(&|options: &mut Options| {
+            options.permission_mode = Some(PermissionMode::Unrestricted);
+        })));
         assert!(!task_views_eligible(&make(&|options: &mut Options| {
             options.execution = Some(ExecutionMode::Container);
         })));
@@ -5291,5 +5435,269 @@ mod tests {
         assert!(validate_task_request("stop", Some(&"t".repeat(129)), None, 0).is_err());
         assert!(validate_task_request("stop", Some(&"t".repeat(128)), None, 0).is_ok());
         assert!(validate_task_request("stop", Some("t\n1"), None, 0).is_err());
+    }
+
+    #[test]
+    fn permission_mode_flag_is_single_case_sensitive_and_unique() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            parse_args(&args, false)
+        };
+        let options = parse(&[]).expect("defaults parse");
+        assert!(options.permission_mode.is_none());
+        for (value, expected) in [
+            ("strict", PermissionMode::Strict),
+            ("development", PermissionMode::Development),
+            ("unrestricted", PermissionMode::Unrestricted),
+        ] {
+            let options = parse(&["--permission-mode", value]).expect("mode parses");
+            assert_eq!(options.permission_mode, Some(expected));
+        }
+        for invalid in [
+            vec!["--permission-mode"],
+            vec!["--permission-mode", ""],
+            vec!["--permission-mode", "Strict"],
+            vec!["--permission-mode", "DEVELOPMENT"],
+            vec!["--permission-mode", "auto"],
+            vec!["--permission-mode", "strict", "--permission-mode", "strict"],
+            vec![
+                "--permission-mode",
+                "strict",
+                "--permission-mode",
+                "development",
+            ],
+            vec!["--permission-mode", "--strict-tools"],
+        ] {
+            assert!(parse(&invalid).is_err(), "{invalid:?}");
+        }
+        let options =
+            parse(&["--strict-tools", "--permission-mode", "strict"]).expect("strict agrees");
+        assert!(options.strict_tools);
+        assert_eq!(options.permission_mode, Some(PermissionMode::Strict));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn permission_mode_resolution_preserves_legacy_and_requires_local_tools() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-stdio-permission-modes-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let base = root.join("base.json");
+        let overlay = root.join("overlay.json");
+        let missing = root.join("missing-config.json");
+        let make = |edit: &dyn Fn(&mut Options)| {
+            let mut options = Options {
+                config: Some(missing.to_string_lossy().into_owned()),
+                base_config: Some(base.clone()),
+                tools_root: Some(workspace.clone()),
+                ..Options::default()
+            };
+            edit(&mut options);
+            options
+        };
+        let shared_for = |options: &Options| {
+            let loaded = load_configuration(options).expect("test configuration loads");
+            Shared::new(loaded, options, None, None, false)
+        };
+
+        std::fs::write(&base, br#"{"revision":1}"#).unwrap();
+        let options = make(&|_: &mut Options| {});
+        let shared = shared_for(&options);
+        assert_eq!(shared.permission_mode, Some(PermissionMode::Development));
+        assert!(!shared.strict_tools);
+
+        let options = make(&|options| options.strict_tools = true);
+        let shared = shared_for(&options);
+        assert_eq!(shared.permission_mode, Some(PermissionMode::Strict));
+        assert!(shared.strict_tools);
+
+        for (requested, expected) in [
+            (PermissionMode::Strict, PermissionMode::Strict),
+            (PermissionMode::Development, PermissionMode::Development),
+            (PermissionMode::Unrestricted, PermissionMode::Unrestricted),
+        ] {
+            let options = make(&|options| options.permission_mode = Some(requested));
+            let loaded = load_configuration(&options).expect("explicit mode loads");
+            assert_eq!(loaded.settings().permission_mode(), Some(expected));
+            let shared = Shared::new(loaded, &options, None, None, false);
+            assert_eq!(shared.permission_mode, Some(expected));
+            assert_eq!(shared.strict_tools, expected == PermissionMode::Strict);
+        }
+
+        let no_root = Options {
+            config: Some(missing.to_string_lossy().into_owned()),
+            base_config: Some(base.clone()),
+            permission_mode: Some(PermissionMode::Development),
+            ..Options::default()
+        };
+        assert!(load_configuration(&no_root).is_err());
+
+        let offline = make(&|options| {
+            options.permission_mode = Some(PermissionMode::Unrestricted);
+            options.network_access = Some(false);
+        });
+        assert!(load_configuration(&offline).is_err());
+
+        let conflict = make(&|options| {
+            options.strict_tools = true;
+            options.permission_mode = Some(PermissionMode::Development);
+        });
+        assert!(load_configuration(&conflict).is_err());
+
+        let container = make(&|options| options.execution = Some(ExecutionMode::Container));
+        let shared = shared_for(&container);
+        assert_eq!(shared.permission_mode, None);
+
+        let container_mode = make(&|options| {
+            options.execution = Some(ExecutionMode::Container);
+            options.permission_mode = Some(PermissionMode::Development);
+        });
+        assert!(load_configuration(&container_mode).is_err());
+
+        std::fs::write(
+            &base,
+            br#"{"revision":1,"defaults":{"tools":{"permission_mode":"development"}}}"#,
+        )
+        .unwrap();
+        let options = make(&|options| options.strict_tools = true);
+        assert!(load_configuration(&options).is_err());
+        let options = make(&|_: &mut Options| {});
+        assert_eq!(
+            shared_for(&options).permission_mode,
+            Some(PermissionMode::Development)
+        );
+
+        std::fs::write(
+            &base,
+            br#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+        )
+        .unwrap();
+        let options = make(&|_: &mut Options| {});
+        let shared = shared_for(&options);
+        assert_eq!(shared.permission_mode, Some(PermissionMode::Strict));
+        assert!(shared.strict_tools);
+
+        std::fs::write(
+            &overlay,
+            br#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+        )
+        .unwrap();
+        let options = make(&|options| options.config_overlays = vec![overlay.clone()]);
+        let shared = shared_for(&options);
+        assert_eq!(shared.permission_mode, Some(PermissionMode::Development));
+        assert!(!shared.strict_tools);
+
+        let options = make(&|options| {
+            options.config_overlays = vec![overlay.clone()];
+            options.permission_mode = Some(PermissionMode::Unrestricted);
+        });
+        assert!(load_configuration(&options).is_err());
+    }
+
+    #[test]
+    fn launch_execution_default_is_not_downgraded_and_disabled_tools_reject_explicit_mode() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-stdio-launch-defaults-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let base = root.join("base.json");
+        let missing = root.join("missing-config.json");
+
+        std::fs::write(
+            &base,
+            br#"{"revision":1,"defaults":{"launch":{"execution":"container"}}}"#,
+        )
+        .unwrap();
+        let options = Options {
+            config: Some(missing.to_string_lossy().into_owned()),
+            base_config: Some(base.clone()),
+            ..Options::default()
+        };
+        let loaded = load_configuration(&options).expect("launch default loads");
+        assert_eq!(
+            effective_execution(loaded.settings(), options.execution),
+            ExecutionMode::Container
+        );
+        assert_eq!(
+            effective_execution(loaded.settings(), Some(ExecutionMode::Local)),
+            ExecutionMode::Local,
+            "explicit CLI backend wins over the configured default"
+        );
+        let shared = Shared::new(loaded, &options, None, None, false);
+        assert_eq!(shared.execution, ExecutionMode::Container);
+        assert_eq!(shared.permission_mode, None);
+
+        // Server-only launch defaults must not enable headless workspace tools
+        // when no --tools-root supplies a workspace.
+        std::fs::write(
+            &base,
+            br#"{"revision":1,"defaults":{"launch":{"server_tools":"real"}}}"#,
+        )
+        .unwrap();
+        let no_root_mode = Options {
+            config: Some(missing.to_string_lossy().into_owned()),
+            base_config: Some(base.clone()),
+            permission_mode: Some(PermissionMode::Development),
+            ..Options::default()
+        };
+        match load_configuration(&no_root_mode) {
+            Err(BootstrapError::PermissionMode(message)) => {
+                assert_eq!(message, "permission mode requires enabled local tools");
+            }
+            Err(other) => panic!("unexpected startup error: {other:?}"),
+            Ok(_) => panic!("explicit mode must fail with disabled tools"),
+        }
+
+        // Explicit modes remain incompatible with configured Container
+        // execution even when a root exists.
+        let container_mode = Options {
+            config: Some(missing.to_string_lossy().into_owned()),
+            base_config: Some(base.clone()),
+            tools_root: Some(workspace.clone()),
+            permission_mode: Some(PermissionMode::Development),
+            execution: None,
+            ..Options::default()
+        };
+        std::fs::write(
+            &base,
+            br#"{"revision":1,"defaults":{"launch":{"execution":"container"}}}"#,
+        )
+        .unwrap();
+        match load_configuration(&container_mode) {
+            Err(BootstrapError::PermissionMode(message)) => {
+                assert_eq!(message, "permission mode requires enabled local tools");
+            }
+            Err(other) => panic!("unexpected startup error: {other:?}"),
+            Ok(_) => panic!("explicit mode must fail with configured container execution"),
+        }
     }
 }

@@ -120,7 +120,11 @@ async function prepareWebVmAssets() {
     console.log(`prepare-site: verified WebVM nxa ${pkg.version}`);
   } else {
     packageData = await fs.readFile(path.join(dist, 'nxa-i686-linux-musl'));
-    await fs.writeFile(path.join(assetDir, 'nxa-i686-linux-musl'), packageData);
+    const digest = createHash('sha256').update(packageData).digest('hex');
+    manifest.package.bytes = packageData.length;
+    manifest.package.sha256 = digest;
+    manifest.package.path = `nxa-i686-linux-musl-${digest}`;
+    await fs.writeFile(path.join(assetDir, manifest.package.path), packageData);
   }
   if (!packageData) {
     throw new Error('prepare-site: missing WebVM nxa package');

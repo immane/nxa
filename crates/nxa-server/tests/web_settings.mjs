@@ -74,6 +74,168 @@ test('project settings display reported tool networking without guessing old-ser
   assert.doesNotMatch(source, /fakes/);
 });
 
+test('unrestricted projects render native access without Web enablement or development fallback', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const elements = {};
+  const field = id => elements[id] ??= {
+    options: [{}, {}], dataset: {}, children: [],
+    setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+    replaceChildren() { this.children = []; },
+    append(child) { this.children.push(child); },
+    querySelectorAll() { return []; },
+  };
+  const executionForm = { dataset: {}, elements: { namedItem: field } };
+  const state = {
+    connected: true, embedded: true, connectGeneration: 1,
+    projects: { enabled: true, mode: 'unrestricted', network_access: true, projects: [] },
+  };
+  const dom = Object.fromEntries(['projectName', 'projectPath', 'addProject', 'chooseProjectFolder', 'projectsNote', 'projectStatus']
+    .map(key => [key, {}]));
+  dom.projectList = {
+    children: [],
+    replaceChildren() { this.children = []; },
+    append(child) { this.children.push(child); },
+  };
+  dom.projectForm = { setAttribute() {} };
+  dom.executionForm = executionForm;
+  const context = vm.createContext({
+    state, dom,
+    document: { querySelector: selector => field(selector.slice(1)) },
+    URLSearchParams, t,
+    node: (tag, _class, text) => ({ tag, text }),
+  });
+  vm.runInContext(source.slice(source.indexOf('function configModeLabel('), source.indexOf('function renderProviderList(')), context);
+
+  assert.equal(context.configModeLabel('unrestricted'), 'Unrestricted tools');
+  assert.equal(context.configModeLabel('development'), 'Development tools');
+  assert.equal(context.configModeLabel('strict'), 'Strict tools');
+  assert.equal(context.configModeLabel('container'), 'Container tools');
+  assert.equal(context.configModeLabel('none'), 'Tools disabled');
+  vm.runInContext('renderProjectsList()', context);
+  assert.match(dom.projectsNote.textContent,
+    /^Unrestricted tools · no project jail, sandbox, environment filtering, tool approvals, or tool network restriction/);
+  assert.doesNotMatch(dom.projectsNote.textContent, /Unknown tool mode|selected root for project\/temp tools/);
+
+  state.projects = { enabled: true, mode: 'development', network_access: true, projects: [] };
+  context.hydrateExecutionForm();
+  assert.equal(executionForm.hidden, false);
+  assert.match(field('execution-apply').href, /^nxa:\/\/execution\?/);
+  field('execution-policy').value = 'strict';
+  state.projects = { enabled: true, mode: 'unrestricted', network_access: true, projects: [] };
+  context.hydrateExecutionForm();
+  assert.equal(executionForm.hidden, true);
+  assert.equal(field('execution-apply').hidden, true);
+  assert.equal(field('execution-apply').href, undefined);
+  assert.equal(executionForm.oninput, null);
+  assert.equal(field('execution-policy').value, 'strict');
+  const executionSource = source.slice(source.indexOf('function executionOptions('), source.indexOf('function renderProviderList('));
+  assert.doesNotMatch(executionSource, /unrestricted/);
+
+  const chipControl = (textContent = '') => ({
+    textContent, handlers: {},
+    replaceChildren(_, label) { this.textContent = label; },
+    append() {},
+    setAttribute(name, value) { this[name] = value; },
+  });
+  const chipDom = {
+    toolsMode: chipControl(), toolsModeAuto: chipControl(), toolsModeReadOnly: chipControl('Read only'),
+    toolsModeAnnouncement: {}, toolsModeMenu: {},
+  };
+  const chipContext = vm.createContext({
+    state: { connected: true, projects: { enabled: true, mode: 'unrestricted' } },
+    dom: chipDom,
+    document: { createTextNode: text => text },
+    icon() {}, node() {}, ICONS: {}, hidePopoverIfOpen() {},
+  });
+  vm.runInContext(source.slice(source.indexOf('function sessionToolsMode('), source.indexOf('function chooseToolsMode(')), chipContext);
+  vm.runInContext('updateToolsModeChip()', chipContext);
+  assert.equal(chipContext.canChooseToolsMode(), false);
+  assert.equal(chipDom.toolsMode.hidden, false);
+  assert.equal(chipDom.toolsMode.disabled, true);
+  assert.equal(chipDom.toolsMode.textContent, 'Unrestricted');
+  assert.match(chipDom.toolsMode.title, /no project jail, sandbox, environment filtering, or tool approvals/);
+  chipContext.state.session = 'active';
+  chipContext.state.sessionExecution = { backend: 'local', permission_mode: 'strict' };
+  chipContext.updateToolsModeChip();
+  assert.equal(chipDom.toolsMode.textContent, 'Ask first');
+  chipContext.state.sessionExecution = null;
+  chipContext.state.readOnlyNextTask = true;
+  chipContext.updateToolsModeChip();
+  assert.equal(chipContext.state.readOnlyNextTask, true);
+  assert.equal(chipContext.sessionToolsMode(), 'unknown');
+  assert.equal(chipContext.canChooseToolsMode(), false);
+  assert.equal(chipDom.toolsMode.hidden, false);
+  assert.equal(chipDom.toolsMode.disabled, true);
+  assert.equal(chipDom.toolsMode.textContent, 'Mode unknown');
+  assert.match(chipDom.toolsMode.title, /could not be verified/);
+  chipContext.state.sessionExecution = { backend: 'container', permission_mode: 'unrestricted' };
+  chipContext.updateToolsModeChip();
+  assert.equal(chipContext.sessionToolsMode(), 'unknown');
+  assert.equal(chipDom.toolsMode.hidden, false);
+  assert.equal(chipDom.toolsMode.disabled, true);
+  assert.equal(chipDom.toolsMode.textContent, 'Mode unknown');
+});
+
+test('snapshot recovery updates session execution only for the current view', async () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  let resolveSnapshot;
+  let chipUpdates = 0;
+  const requests = [];
+  const state = {
+    connected: true, session: 's1', run: 'r1', sessionViewGeneration: 1,
+    sessionExecution: null, projects: { enabled: true, mode: 'development' },
+  };
+  class ApiError extends Error {}
+  const context = vm.createContext({
+    state,
+    ApiError,
+    api: path => {
+      requests.push(path);
+      return new Promise(resolve => { resolveSnapshot = resolve; });
+    },
+    updateToolsModeChip() { chipUpdates++; },
+  });
+  vm.runInContext(source.slice(source.indexOf('async function fetchSnapshot('),
+    source.indexOf('async function resumeIfNeeded(')), context);
+
+  const first = context.fetchSnapshot('s1', 'r1');
+  assert.deepEqual(requests, ['/sessions/s1/snapshot?run=r1']);
+  resolveSnapshot({ lifecycle: 'active', execution: { backend: 'local', permission_mode: 'unrestricted' } });
+  await first;
+  assert.deepEqual(state.sessionExecution, { backend: 'local', permission_mode: 'unrestricted' });
+  assert.equal(chipUpdates, 1);
+
+  const cleared = context.fetchSnapshot('s1', 'r1');
+  resolveSnapshot({ lifecycle: 'active', execution: null });
+  await cleared;
+  assert.equal(state.sessionExecution, null);
+  assert.equal(chipUpdates, 2);
+
+  state.sessionExecution = { backend: 'local', permission_mode: 'strict' };
+  const missing = context.fetchSnapshot('s1', 'r1');
+  resolveSnapshot({ lifecycle: 'active' });
+  await missing;
+  assert.deepEqual(state.sessionExecution, { backend: 'local', permission_mode: 'strict' });
+  assert.equal(chipUpdates, 2);
+
+  const staleSession = context.fetchSnapshot('s1', 'r1');
+  state.session = 's2';
+  resolveSnapshot({ lifecycle: 'active', execution: { backend: 'local', permission_mode: 'unrestricted' } });
+  await staleSession;
+  assert.deepEqual(state.sessionExecution, { backend: 'local', permission_mode: 'strict' });
+  assert.equal(chipUpdates, 2);
+
+  state.session = 's1';
+  state.sessionViewGeneration = 2;
+  const staleGeneration = context.fetchSnapshot('s1', 'r1');
+  state.sessionViewGeneration = 3;
+  resolveSnapshot({ lifecycle: 'active', execution: null });
+  await staleGeneration;
+  assert.deepEqual(state.sessionExecution, { backend: 'local', permission_mode: 'strict' });
+  assert.equal(chipUpdates, 2);
+});
+
 test('container settings list the server startup configuration', () => {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   let rows = [];
@@ -156,6 +318,10 @@ test('execution settings switch from local to container without dispatching inva
   assert.equal(executionForm.hidden, false);
   assert.equal(field('execution-mode').value, 'local');
   const apply = field('execution-apply');
+  assert.match(new URL(apply.href).searchParams.get('args'), /;--permission-mode;development$/);
+  field('execution-policy').value = 'unrestricted';
+  executionForm.onchange();
+  assert.equal(apply.href, undefined);
   field('execution-policy').value = 'strict';
   executionForm.onchange();
   assert.match(new URL(apply.href).searchParams.get('args'), /;--strict-tools$/);

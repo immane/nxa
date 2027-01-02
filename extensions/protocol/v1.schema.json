@@ -182,6 +182,26 @@
             "max_sessions": {"type": "integer"}
           }
         },
+        "execution": {
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["backend", "permission_mode"],
+              "properties": {
+                "backend": {"type": "string", "enum": ["local"]},
+                "permission_mode": {"type": "string", "enum": ["strict", "development", "unrestricted"]}
+              }
+            },
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["backend", "permission_mode"],
+              "properties": {
+                "backend": {"type": "string", "enum": ["none", "container"]},
+                "permission_mode": {"type": "null"}
+              }
+            }
+          ]
+        },
         "workspace": {
           "type": ["object", "null"],
           "properties": {

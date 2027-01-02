@@ -7,6 +7,539 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — default packages omit Container
+
+On 2027-01-02 the operator approved omitting `container` from the default
+`0.7.0` packages while retaining `session-tasks-internal`, the Container source,
+tests and explicit feature builds. Restoration remains in
+[Task 29](tasks/29-external-feature-parity.md#29b--restore-the-first-party-packages).
+`scripts/package-macos-dmg.sh`, `scripts/package-release.py` and
+`scripts/install.sh` now use the default feature set
+`session-tasks-internal`. The `--measurement-no-container` option remains a
+compatibility alias for the historical output directory layout.
+
+Built both default variants fresh on `becc3318` plus this packaging change in
+`dist/26j-default.atKMP5`, using the existing local Swift VFS overlay,
+esbuild 0.28.2 and `release-package`:
+
+```sh
+OUT=$(mktemp -d dist/26j-default.XXXXXX) # dist/26j-default.atKMP5
+sh scripts/package-macos-dmg.sh --variant full "$OUT"
+sh scripts/package-macos-dmg.sh --variant core-minimal "$OUT"
+```
+
+| Variant | Features | Signed payload | Payload SHA-256 | Repacked DMG | DMG SHA-256 | Strict gate |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| Full | `tui,web,app,session-tasks-internal` | 4,557,568 B | `376487daacc2b2255289664536f012338930bb9a407bc618f25b717f7bb417e7` | 1,442,882 B | `cc0db7eb7c35851991911f7e0c718c23842cf45fdcef7ba45ae8d1e280371274` | Passed; 31,678 B below limit |
+| Core/Server-minimal | `session-tasks-internal` | 3,323,616 B | `4bb5fcf6d46ef4766431d01198652ad7fde4c302fae0726c5fdd29e2307776ac` | 1,045,722 B | `31564588e933a60f0feefae80006be4e49e5faeabffd89b10aa20cc90217005c` | Passed; 428,838 B below limit |
+
+Both app bundles passed `codesign --verify --deep --strict` and both images
+passed `hdiutil verify`. Full passed `scripts/check-macos-dmg.sh`, including
+mount, strict signatures and the offline TUI/Server/Headless coding workflows.
+Both signed payloads passed all 25 reference host scenarios with `--digest …
+--failures --transfer`, transport, 16 history cases and paired variant checks;
+commands, flags, outputs and the final security/permissions review are recorded
+in [26j-default-candidate.md](tasks/evidence/26j-default-candidate.md). Server
+and Headless explicitly refused `--execution container` in both default builds.
+`sh -n` on the changed shell scripts and all 36 `scripts/test-release.py` cases
+passed. Task 26J is accepted for code/task purposes at `3a54137b`; this changes
+the default package selection without deleting Container support, and 26L–M
+remain open after [26K acceptance](tasks/evidence/26k-external-acceptance.md).
+The medium Unrestricted peer/bearer condition from the final review
+is tracked for 26L/26M in that record.
+
+## Task 26J — size-aware block placement and shared Server paths
+
+Local macOS arm64 on `80a47833` plus the sixth size trial (fifth skipped).
+Repeated the fourth trial's build and [signed payload checks](tasks/evidence/26j-candidate.md)
+in `dist/26j-six.2UmAHq/shared`. All four builds retain background tasks
+and panic unwinding. The only compiler change is `--apply-ext-tsp-for-size`
+at final link. Server shares configuration edits with matching result types,
+avoids cloning a removed provider and shares receipt completion across routes.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs fourth trial |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,705,840 B | `036353f3d995fd247796d762ae7056a8a1740fc6275191bc5cabbf84051939a4` | 1,489,394 B | −25,644 B |
+| Core/Server-minimal | 3,488,304 B | `1ff1fe581cf602c4e8a000f796a31f63632b434f25405043df87ed7207c3b239` | 1,093,346 B | −22,032 B |
+| Full without Container | 4,557,568 B | `e45be03308c56456d41829cd06ef3b2d22300646b06a5a42c053eb1e47df9cef` | 1,442,826 B | −25,700 B |
+| Core/Server-minimal without Container | 3,323,616 B | `8b8dbc5543708ded13ae8e48d0a898bb5cf20b8958060975a87d02c8146f9d2b` | 1,045,714 B | −21,520 B |
+
+Without Container, block placement alone gave 1,444,282 B Full and
+1,047,022 B minimal. The Server changes saved another 1,456 and 1,308 B.
+Three warm batches of 50 direct `headless --stdio` launches per no-Container
+Full binary gave median spawn-to-ready ranges of 4.25–4.58 ms before and
+4.26–4.45 ms after. This is a local startup sample only.
+
+At the time of this trial default packaging still retained Container; Full
+needed **14,835 B** and was discarded before verification. The operator later
+changed the default package selection above. The three verified DMG SHA-256
+digests are:
+
+- Default minimal: `09254500c7980d2bcf093e9dd8cc52cbe0dc3567d9f15b3dd0cb9871ee20d5ee`
+- Full without Container: `6849ca5a72fd1cbd35713666d50c0bfbc7058906fc4560d6bb25265e3ac1a929`
+- Minimal without Container: `447ca59c5aa0c1f6ef6d9bef0e342986855dad9e33c168ecd883c674831fcfe5`
+
+All four signed payloads passed 25 reference host scenarios, transport,
+16 history cases and paired variant checks. The no-Container Full image
+passed `scripts/check-macos-dmg.sh`. Server and Headless explicitly refused
+Container on both measurement builds. The strict gate still applies to the
+default variants. With all six package LLVM flags in target `RUSTFLAGS`,
+`release-package` passed 40 Server peer tests and 10 runtime/TUI panic tests.
+
+Repeating the minimal probe without either capability gave a 3,224,608 B
+payload (`e24ff2e82af7fefaff2416219d1425c9d2fb8c36473cfefc2951fc8e9c50a8c6`)
+and verified 1,015,006 B DMG (`110dead16e60ca4d6bd6bae777a323b03ac7fc76e4d9a48f038df7365cc2d085`).
+It passed transport, history, variant and 24 host scenarios without
+`--transfer`, which requires background tasks. It needs another 15,007 B
+to fall strictly below 1,000,000 B.
+
+## Task 26J — SSE state and basic register allocation
+
+Local macOS arm64 on `fce72fb7` plus the fourth size trial, outputs under
+`dist/26j-four.OnDUlO`. Used the [candidate procedure](tasks/evidence/26j-candidate.md)
+with `--variant full` and `--variant core-minimal`, repeating both with
+`--measurement-no-container`. All four builds retain `session-tasks-internal`
+and panic unwinding. The Provider now parses live Chat SSE records once,
+keeps open state with each Messages block and tracks at most 16 streamed
+tool argument buffers for Responses and Messages.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs same features on `fce72fb7` |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,738,672 B | `e2afee5bdf22830783454c3649151d82847f2880cc4896bfafe32ecb1d66cdcb` | 1,515,038 B | −39,312 B |
+| Core/Server-minimal | 3,504,720 B | `0fce9a7d17f6b10299736d22a2965c3656ea141e4fe174b489d55cbc42dcaad0` | 1,115,378 B | −33,436 B |
+| Full without Container | 4,573,968 B | `d2f6868a1a5040cf3d67527d12f6a4fb8d1afa18a742dea1c8b38bc847932c82` | 1,468,526 B | −36,020 B |
+| Core/Server-minimal without Container | 3,356,432 B | `73e5ddb0965a0b871d1771ad1b5a1efc8a16305a012a754f2d848dbf11074899` | 1,067,234 B | −30,792 B |
+
+Before the SSE changes, `--regalloc=basic` at final link grew the signed
+no-Container Full payload from 4,557,600 to 4,590,480 B but reduced the sum
+of its separately compressed sections from 1,412,796 to 1,378,496 B.
+Three warm batches of 50 direct `headless --stdio` launches per binary
+gave spawn-to-ready medians of 4.50–5.38 ms before and 4.94–6.10 ms after
+on a busy machine. These samples do not establish throughput equivalence.
+
+Default Full was rejected before verification and needs another **40,479 B**.
+The other three images passed `hdiutil verify`. DMG SHA-256:
+
+- Default minimal: `00e3e66487c314c33bfd12c59cb2ae52a9c5efe64bdbe000cc300304828ee38a`
+- Full without Container: `35d444b59af1158667c1971feccb3c0a072c7202ddaca3777088691a9ade5d7b`
+- Minimal without Container: `2e874b2dbaa93087a50ab929d692f46e39cce89fb60d73c8a59265b21397e890`
+
+The no-Container Full image passed `scripts/check-macos-dmg.sh` including
+mount, signatures and offline workflows. Both no-Container payloads explicitly
+refused `--execution container` in Server and Headless. This is size evidence,
+not a public Container replacement or a default release pass.
+All four payloads passed transport, 16 history cases each, paired variant
+checks and all 25 reference host scenarios. Initial host runs reset during
+provider execution or timed out in `limits`. The prior round's Full also
+timed out in `limits`; fresh Python scripts timed out after 25 seconds in
+both temp and `dist/`. Once script startup recovered, the full matrix and
+51 TypeScript/Goal tests passed without changing the binaries or timeouts.
+With the five final-link LLVM settings in target `RUSTFLAGS`, the
+`release-package` panic filters passed 2 runtime and 8 TUI tests and the
+`provider_openai` SSE filter passed 22 tests, including interleaved sparse
+Messages tool indices.
+
+Separate size probe: rebuilding minimal with `--no-default-features` and
+neither capability, then re-signing and repacking the same minimal bundle,
+gave a 3,241,024 B payload (`4bb6e6b7b4066d34722ca5a21cdd8c62266dc13c204cfd36f8c5300373c38970`)
+and verified 1,035,974 B DMG (`6eb6072f9d6db12a8169b83bcd08038d1f04dc42b637b4955df9eea2bfb64ab6`).
+This is below 1 MiB but needs another 35,975 B for strictly under 1 MB.
+Transport, history and variant checks passed; the reference host's final
+`--transfer` scenario received HTTP 403 because foreground transfer requires
+`session-tasks-internal`. This probe cannot replace the tested minimal build.
+
+## Task 26J — sorting, peer JSON and final-link tuning
+
+Local macOS arm64 on `2fb920db` plus the third size trial, using the
+[26J.5C build and matrix](tasks/evidence/26j-candidate.md) in
+`dist/26j-round3.ufci8h/final`. Both feature manifests matched the previous
+round byte for byte. Panic unwinding remains enabled.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs compact unwind |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,705,888 B | `317cbe673a6e7bfc409243c6344ea66a348d4fd2e82965872cd8969ef1bcd076` | 1,554,350 B | −6,556 B |
+| Core/Server-minimal | 3,488,336 B | `01730be602472aebf3764cd278bd8021468169d1af6b3029f8e60eb6b7cfdfba` | 1,148,814 B | −5,760 B |
+
+Full measured 1,560,978 B with shared headless rejection paths and moved
+JSON subtrees, then 1,559,126 B after replacing redundant sorts. With
+machine scheduling disabled, inline thresholds 0, 5, 15, 30 and 60 gave
+section-compressed payloads of 1,470,208 / 1,462,564 / 1,480,256 /
+1,512,328 / 1,583,484 B respectively (screening only, not DMGs). The
+packager uses 5 at the final link. Recheck on compiler changes.
+
+Three warm batches of 50 `tools/perf/stdio_ready.py` launches per Full
+binary through the same `exec ... headless` wrapper gave median ranges
+6.38–7.20 ms before and 6.49–6.91 ms after; p95 varied from 8.42–13.66
+and 8.54–12.31 ms respectively. These local samples include wrapper
+overhead and do not measure sustained throughput.
+
+Both signed payloads passed the 25 host scenarios, 16 history cases,
+transport and variant checks. Minimal passed `hdiutil verify`. Full was
+discarded before verification; the strict gate still needs **79,791 B**.
+
+## Task 26J — compact unwind and short XZ tails
+
+Local macOS arm64, `bedde416` plus shared server responses and the packaging
+changes below. Used the [26J.5C commands](tasks/evidence/26j-candidate.md)
+with `dist/26j-round2.BUNqiE/final`, rustc 1.99.0 / LLVM 23.1.1 and both
+standard Container-inclusive variants.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs bounded collections |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,722,320 B | `f874b1fbec46dd263b8a22c45f70c7c535fbe1acb353fd5fa1a37135632d6385` | 1,560,906 B | −33,100 B |
+| Core/Server-minimal | 3,504,784 B | `1f6b244b1e5b9c68c83a333a108fb29ccf522f360341efc7de2284aeacc15617` | 1,154,574 B | −26,564 B |
+
+The final LTO link allows Mach-O compact unwind for Rust's personality.
+Full `__eh_frame` fell to 38,768 B. Panic unwinding stays enabled. With
+`MACOSX_DEPLOYMENT_TARGET=13.0`, `CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
+and `RUSTFLAGS="-C llvm-args=--enable-machine-outliner=never -C llvm-args=--emit-compact-unwind-non-canonical=true"`,
+`cargo test --locked --offline --target aarch64-apple-darwin --profile release-package -p nxa-runtime -p nxa-tui --lib panic`
+passed 2 runtime and 8 TUI tests.
+
+Repacking the same recreated 26J.5C stock image before and after including
+the trailing 48-sector XZ run gave 1,630,630 and 1,598,350 B. Previously
+the missing tail prevented whole-file matching. The diagnostic image passed
+verification, read-only mounting, signature checks and payload comparison.
+This explains most of the previous round's gain; do not count it twice.
+
+Both new signed payloads passed the 25 host scenarios, 16 history cases,
+transport and variant checks. The first minimal host run hit a connection
+reset; a complete rerun passed. Minimal DMG verified. Full was rejected
+before verification and still needs **86,347 B** of savings.
+
+## Task 26J — bounded collection size trial (Full still over budget)
+
+Local macOS arm64, `56ee0e68` plus the bounded callback, subscriber and
+session collections and shared provider/tool envelopes. Repeated the
+[26J.5C build and matrix](tasks/evidence/26j-candidate.md) in
+`dist/26sizej.0p7T7W/check` with the same features and panic unwinding.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs 26J.5C |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,935,728 B | `15c20149b9eb4e35598ac0b4b4ad43129e623ef6d1eba63884e1cb7d820cf2e3` | 1,594,006 B | −36,632 B |
+| Core/Server-minimal | 3,685,360 B | `05ab90c3293b9ff5d51a628e4bc7680bc2f51ecdaae10ef9eeb1885f809a2567` | 1,181,138 B | −5,128 B |
+
+Both signed payloads passed the 25 reference-host scenarios, transport,
+16 history cases and variant checks. Minimal passed `hdiutil verify`.
+Full was discarded before verification and needs at least **119,447 B**
+more savings. Its stock ULMO decreased only 6,556 B, so the repacked delta
+should not be attributed entirely to code removal.
+
+An earlier diagnostic Full build with shared envelopes and
+`CARGO_PROFILE_RELEASE_PACKAGE_PANIC=abort` measured 1,312,626 B. It is
+not a candidate: abort bypasses run-driver supervision and tool-worker
+unknown-effect reporting in `nxa-runtime`. No release profile change.
+
+## Task 26J.5C — signed candidate measurement (Full size gate failed)
+
+Local macOS arm64 build on commit `0d3a4a68` using the standard
+Container-inclusive feature sets, the existing Swift VFS overlay, esbuild
+0.28.2, `release-package` LTO profile and the same ARM64 packaging settings
+as 26J.2. Both app bundles passed `codesign --verify --deep --strict`.
+
+| Variant | Features | Signed payload | Payload SHA-256 | Repacked DMG | DMG SHA-256 | Strict gate |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| Full | `tui,web,app,container,session-tasks-internal` | 4,952,208 B | `2a7d2a99f6b96be01fe53e16936519214f8555f14ac4d5cc7c78b0851b13531d` | 1,630,638 B | none (rejected before verification) | **Failed**; 156,078 B over limit; must save at least 156,079 B |
+| Core/Server-minimal | `container,session-tasks-internal` | 3,701,824 B | `189dc8a7bb07716d1c1c86514ac394fc7057db2ffbff246e569fc1777d06a64d` | 1,186,266 B | `3808fa8c11f75b0157ceac2b807a5ac53d6da21edb5dfeb15091fd2a420c0f1b` | Passed; 288,294 B below limit |
+
+Full stock ULMO was 1,917,890 B, repacked to 1,630,638 B and discarded by the
+packager before `hdiutil verify`; no Full DMG digest or mounted result exists.
+Minimal stock ULMO was 1,421,104 B and its DMG passed `hdiutil verify`. Both
+signed payloads passed the pinned-digest 25-scenario reference-host matrix,
+transport check, 16-case history check and feature-variant checks; see
+[candidate evidence](tasks/evidence/26j-candidate.md). Size optimization and
+any decision about the failed Full gate remain open.
+
+## Task 26J.2 — one-shot saved revision read
+
+Local macOS arm64 build of the [first peer read](tasks/evidence/26j-connection.md)
+on `6fd30080` plus the working-tree changes, using both standard
+Container-inclusive feature sets, the same local Swift overlay and esbuild
+as 26E–I. Both apps passed strict signature checks.
+
+| Variant | Signed payload | Repacked DMG | Change from 26E–I | Strict gate |
+| --- | ---: | ---: | ---: | --- |
+| Full | 4,524,176 B | 1,476,890 B | +2,576 B | Rejected; must save at least 2,331 B |
+| Core/Server-minimal | 3,273,776 B | 1,078,186 B | +1,628 B | Passed; 396,374 B below limit |
+
+Full is 56,890 B above the planning target. The packager discarded its
+oversized image before verification. No Full DMG digest or mounted result
+exists for this checkpoint. See the linked evidence for payload digests,
+the verified minimal image digest and the scope of the tests.
+
+## Task 26E–G — integrated size gate (failed)
+
+An isolated `git archive ad06fbd8` using the 26D arm64 packaging settings
+produced a signed, verified app. The signed `Contents/Resources/nxa` SHA-256
+was `49b98bf0033d7c23842679e63667e349d218190f5c5e3fc290fa758829a3958c`.
+Stock ULMO was 1,765,717 B; repacked ULMO **1,483,634 B**, up 22,576 B
+from 26D. At least 9,075 B must be saved for the strict gate. The packager
+rejected and discarded this image before DMG verification; no DMG digest
+or mount result is available. This excludes the pending 26H changes.
+An isolated final-link trial enabling LLVM function merging and homogeneous
+prologues/epilogues increased the same repacked image to 1,489,982 B.
+Those options were rejected.
+
+## Task 26 — temporary no-Container measurement (experiment)
+
+An isolated `git archive 3c6fa165` built with the temporary package default
+`FEATURES=session-tasks-internal` (Container code and feature retained, not
+compiled) produced a verified signed arm64 app. Same macOS 13,
+`release-package`, Swift overlay, esbuild 0.28.2, 16 KiB signature pages,
+HFS+ ULMO repacking and ARM64 BCJ settings as the 26E–G measurement.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Signed `Contents/Resources/nxa` | 4,342,960 | `40455ae67c578a4b28d512225d2bb6b56fa3b151ba0a7c8f2d4e4726ae8453b3` |
+| Repacked signed DMG | 1,417,054 | `f070995549175ea5e39c8fdc21287e07b6dd1ed3b03f9a6e014d8e2a2ccf9b0f` |
+
+The image is 57,506 B below the 1,474,560 B strict limit and 2,946 B below
+the 1,420,000 B recovery target. `hdiutil verify`, `scripts/check-macos-dmg.sh`
+(mounted install, signatures, CLI and PTY offline workflows) and
+`scripts/check-peer.py` passed. With `NXA_TEST_BINARY` set to the signed
+payload above, `node --test extensions/sdk/typescript/tests/*.test.mts
+extensions/apps/goal/tests/*.test.mts` passed 51 tests with none skipped.
+The build used `--measurement-no-container`
+with the temporary packaging default change; it is not a controlled
+same-revision comparison against the historical 26E–G 1,483,634 B result,
+does not remove or disable the Container feature in source, and does not
+settle 26L extraction or 26M freeze decisions.
+
+## Task 26E–26I — integrated implementation measurement (not final freeze)
+
+Ordinary packaging retains the Container-inclusive release feature set
+(`container,session-tasks-internal`); `--measurement-no-container` remains an
+explicit measurement-only selector. Packaged Web builds also trim leading HTML
+indentation from `index.html` into the build output directory while keeping the
+source asset unchanged. This build used the review-hardened working tree
+(including the existing uncommitted TUI render change), fresh Rust payloads and
+the current Swift launcher where applicable. Local Command Line Tools had
+duplicate `SwiftBridging` module maps; a temporary VFS overlay mapped the stale
+duplicate module map to an empty file only for `swiftc`, without changing the
+SDK or source tree.
+
+| Variant | Feature set | Signed payload | Signed DMG | DMG SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| Full | `tui,web,app,container,session-tasks-internal` | 4,524,176 B | 1,474,314 B | `58c2ebe859f051da9716ae41a1f910f974300fe57c2c72f225b6afe843c55e00` |
+| Core/Server-minimal | `container,session-tasks-internal` | 3,257,344 B | 1,076,558 B | `b308d2ab8338b3c9681d188e4e3e62940ef28624917309b8d9a1b1795927b9e2` |
+
+Payload SHA-256: Full
+`8d08e054b144d13ed0b85a68e359766d7372a4f0d63cd4d5f172285f82eb5519`;
+Core/Server-minimal
+`c6d29d51cb39b5953c9ad315285543dc36611253f9ec5b37d248a621f6bb2a88`.
+
+Full is 246 B below the strict 1,474,560 B gate and 54,314 B above the
+1,420,000 B planning target. Core/Server-minimal is 398,002 B below the strict
+gate. `scripts/check-macos-dmg.sh` passed for Full (mounted install, strict
+signatures, CLI/PTY offline workflows, core coding workflow); its signed
+payload also passed `check-peer.py`, Python SDK 21 tests and TypeScript/Goal 51
+tests. The minimal package uses a tiny C trampoline linked only to `libSystem`
+(no AppKit/WebKit); strict codesign, bare usage, explicit `tui` refusal, live
+`/health` 200, explicit `503` Web unavailability and DMG verification passed.
+
+For comparison only, the explicit no-Container Full measurement:
+
+| Measurement variant | Feature set | Signed payload | Signed DMG | DMG SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| Full no-Container experiment | `tui,web,app,session-tasks-internal` | 4,359,488 B | 1,425,034 B | `84d7a278cc07a9928a6898b2dde61e48a363d4b5823890d60aa22e651a350ee3` |
+
+Its payload SHA-256 is
+`10726fbd4db15ce7afb28a09958ff99b6f8cd2a14493ad8cfe319ad4c64bfeeb`.
+It is 49,526 B below the strict gate. Omitting Container without replacement
+evidence is not a default variant and does not settle Task 26L/26M.
+
+## Task 26D — Candidate 3 joint review
+
+macOS arm64, wire revision 2. Built an archive of `2915cb22` with the 26D
+CLI, Headless and dependency changes, using the integrated 26B packaging
+settings. No probe overlays or unrelated working-tree edits. The repeat
+elided an explicit Rust lifetime; `cmp` verified identical signed payloads.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Integrated DMG | 1,461,058 | `7472ddaa62466dc457fecef5327240a2b467ac6045e2c833f62ca92c74105101` |
+| Repeat DMG | 1,461,050 | `4ff2058a6c6d2fa68058c94940a7553859139e486149a3124a43a06ade22f926` |
+
+Signed `Contents/Resources/nxa` SHA-256:
+`1c97f306d80974baa40ae1f02234caa121d05c2ab13d0945609bfb455ab7ad77`.
+The larger image is 4,596 B above the largest 26B Base, with 13,501 B
+remaining under the strict limit. It passed `sh scripts/check-macos-dmg.sh`.
+Measure again before expanding the integrated boundary.
+
+Joint review against [Candidate 3](contracts/08-peer-negotiation.md):
+
+- `python3 -B scripts/check-peer-contract.py`: 50 shape cases, five
+  negotiations and nine offer/reply checks passed. The policy example
+  binding is not the transport child's binding.
+- `cargo test --locked --offline -p nxa-headless --test peer`: eight passed.
+  Required unsupported operations refuse negotiation; optional policy IDs
+  convey no authority. Attempts to submit work or answer approvals fail.
+  No project, runtime, provider, ledger or session is opened. The broker
+  remains responsible for private launch and authentication.
+- `python3 -B scripts/check-peer.py "$APP/Contents/Resources/nxa"` passed.
+  A fresh connection can reuse a numeric request ID; injecting a business
+  operation ID, decision or receipt cannot settle a pending callback.
+  Reverse-order completion, cancellation and a stalled partial frame were
+  exercised. Five additional packaged transcripts checked output schemas,
+  required policy refusal, missing grant, `run.submit` and `operation_id`
+  rejection. A check reply never establishes a business outcome.
+- The first live probe exceeded its 5 s response budget. A separate first
+  launch of the copied binary took 83.68 s for `--version` alone. The check
+  now warms the executable separately; the engine deadlines are unchanged.
+  Cold startup variability remains unexplained.
+
+This qualifies the isolated Unix transport to proceed to 26E, not runtime
+authorization, cross-platform support or release acceptance.
+
+## Task 26B — Integrated feasibility
+
+2026-12-30, `6585d29193254391a862ccc10db1ed6825f1967f` (`0.7.0-beta.0`),
+macOS 26.3.1 arm64, rustc 1.99.0 (`b940084d7`), esbuild 0.28.2.
+These local rehearsal images are not release artifacts. All four retain
+Container, session tasks and the same embedded clients. The only source
+differences are measurement overlays applied inside a fresh `git archive`.
+Use the [local Swift overlay and absolute esbuild path](testing.md#local-macos-app-build-and-update-rules)
+as needed. From the repository root:
+
+```sh
+sh scripts/26b/build.sh
+# Set OUT to the absolute "Outputs:" directory printed above.
+for variant in base callback modes combined; do
+  sh scripts/check-macos-dmg.sh "$OUT/$variant/nxa-macos-arm64.dmg"
+done
+python3 -B scripts/26b/measure.py "$OUT" combined callback modes base
+```
+
+[build.sh](../scripts/26b/build.sh) uses the stock locked offline macOS
+packager, deployment target 13, `release-package`, `opt-level=z`, disabled
+machine outlining, ad hoc signatures with 16 KiB pages, HFS+ and repacked
+ULMO. Repeat packaging includes signing and repacking. Each signed multicall
+was 4,474,816 B. Deltas compare the same packaging pass to Base.
+
+| Variant | DMG B (two packs) | Fresh rebuild B (two packs) | Paired delta range B | Remaining B below strict limit (worst) |
+| --- | ---: | ---: | ---: | ---: |
+| Base | 1,456,458 / 1,456,458 | 1,456,462 / 1,456,458 | 0 | 18,097 |
+| Callback | 1,456,526 / 1,456,526 | 1,456,534 / 1,456,526 | +68–72 | 18,025 |
+| Modes | 1,456,978 / 1,456,982 | 1,456,978 / 1,456,974 | +516–524 | 17,577 |
+| Combined | 1,457,574 / 1,457,574 | 1,457,574 / 1,457,578 | +1,112–1,120 | 16,981 |
+
+The first driver invocation reported a shell parsing error after writing
+all eight images when its source changed during execution. The final
+driver completed from a fresh archive and `cmp` confirmed byte-identical
+signed payloads for each variant across builds. Both packaging passes use
+the same compiled code. No image from this experiment is a distribution.
+
+SHA-256 for the first pass (DMG then signed `Contents/Resources/nxa`):
+
+```text
+base      fe4892a5964f091d37af70ed18fe110dfaa626a0c72a96f386a2ff0f73e00e01  27f0e333e51a3a47d9d4eff92b709d05ceccd00c96c0a38bff376a1bedce508c
+callback  faf36d1f359607952ba9641af154f7afe440bbb3be7d593328c9ba0c231de997  0691955774c948d92026982a1ce10673399d0d7994396d9a8872b21f2029eebe
+modes     565d5fd9bde87875170d37526925bbd19551d8baea25849c3b06e45358b50670  5723c7758ce18e71debc25a062a42c94fad36c571755b41deb9e7d2ca3e3934b
+combined  a17f8d4bee95c4fa95a42e062766a855b6816351e11847a84ec65d01b2ee4924  ba8f872087566f14a98b969b39eecdf370662b561e1592fdd51c4ba4c85d3618
+```
+
+The [callback](../scripts/26b/callback.rs) holds a local Unix stream
+through Server lifetime. It performs one startup request, nested callback,
+matching reply and receipt with fixed eight-byte frames and one-second
+socket I/O timeouts. This measures a transport floor, not authenticated
+grants, multiplexing, absolute deadlines or an approval implementation.
+The [mode probe](../scripts/26b/modes.rs) uses the existing Strict and
+Development sandbox probes and command builders or a native process with
+inherited environment. Its only command reads a disposable marker with
+`/usr/bin/printenv`. It exposes no general command input. Neither overlay
+is compiled into normal workspace builds. File policy, client settings,
+delegated decisions and Linux VM acceptance remain 26C–L work.
+
+### Server and external peer costs
+
+[measure.py](../scripts/26b/measure.py) uses seven fresh isolated homes per
+cell, no provider, `server --port 0` and a successful `/health` with task
+views. Times are medians to that response from Server launch and from the
+start of the whole process pair (including Python startup when present).
+Idle is `ps` RSS one second later; peak is each child's `wait4` high-water
+mark after three rounds fetching `/`, `/assets/app.js` and `/assets/app.css`.
+These are independent process measurements, not additive peaks, WebView
+metrics or the older Task 25 background-output stress workload.
+
+With a host, a separate [fixture](../scripts/26b/peer.py) starts first
+and checks loopback health on each variant. Only Callback and Combined
+also exchange frames before Server readiness. Base and Modes are controls
+for the extra process. The fixture uses existing Python 3.13.5 and its
+standard library (1,254 B source, zero additional downloads here); its RSS
+is not an estimate for the production host. The no-host path starts no
+peer. Mode commands run in separate functional probes, not at every idle
+startup. No inference or external network service is used.
+
+| Variant | Host | Server ms | Pair ms | Server idle / peak B | Peer idle / peak B |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Base | No | 6.310 | 6.310 | 7,847,936 / 8,617,984 | — |
+| Base | Yes | 6.886 | 42.072 | 7,864,320 / 8,650,752 | 18,415,616 / 18,546,688 |
+| Callback | No | 7.485 | 7.485 | 7,831,552 / 8,667,136 | — |
+| Callback | Yes | 7.638 | 37.949 | 7,880,704 / 8,650,752 | 18,153,472 / 19,021,824 |
+| Modes | No | 6.357 | 6.357 | 7,864,320 / 8,650,752 | — |
+| Modes | Yes | 7.196 | 32.790 | 7,700,480 / 8,601,600 | 14,204,928 / 18,350,080 |
+| Combined | No | 15.739 | 15.739 | 7,847,936 / 8,634,368 | — |
+| Combined | Yes | 7.914 | 47.012 | 7,864,320 / 8,634,368 | 18,104,320 / 18,219,008 |
+
+Both callback builds rejected wrong correlation, denial, EOF and a stalled
+peer before opening the server. Both mode builds observed the marker only
+in native execution. A passing fixture is not a production permission grant.
+Reversing the order for another seven starts per cell gave no-host medians
+of 8.916 / 6.972 / 6.462 / 7.190 ms (Base, Modes, Callback, Combined);
+hosted pair medians were 39.078 / 35.467 / 32.307 / 45.949 ms. Server
+peaks in the second pass ranged from 8,617,984 to 8,667,136 B. The first
+Combined startup outlier did not reproduce. Development-machine load was
+not controlled; do not attribute small timing changes to either prototype.
+
+### Parity checks at the pinned revision
+
+- `sh scripts/check-macos-dmg.sh` on all four first-pass images: verification,
+  mount, copied signature, history, CLI/Server/Headless, TUI pressure and
+  approval/model/Plan parity, and both offline coding loops passed.
+- `node --test crates/nxa-server/tests/web_*.mjs`: 279 passed, including
+  Free consent, mode selection, task views and presentation.
+- `python3 -B scripts/test-config.py`: 18 passed with a temporary
+  `nxa-server` on PATH forwarding arguments to the signed Base `nxa server`.
+- `python3 -B crates/nxa-tui/tests/plugin_lifecycle.py "$OUT/base/nxa.app/Contents/Resources/nxa" --multicall`:
+  installed LSP import, scoped execution, refusal, stale approval, revocation,
+  update, rollback and removal passed against Base.
+- Targeted `cargo test --locked --offline` runs below: 264 passing tests
+  across the indicated selections, three Docker cases ignored. The first
+  batch exceeded its outer timeout during Runtime; the remaining selections
+  were rerun separately. With parallel test threads, three Container
+  `worker_transport` fixtures hit `Deadline` at transport creation
+  (`argv_cancellation`, `stdout_and_stderr_overflow`, `validates_context`).
+  All 91 non-ignored Container tests passed serially without source changes.
+  The parallel deadline sensitivity remains unresolved.
+
+```sh
+cargo test --locked --offline -p nxa-bootstrap -p nxa-config -p nxa-runtime -p nxa-tools --lib -- cli_launch_options_override_settings development_automatic_writes_are_denied_in_read_only_runs development_directory_grants_cover_queued_calls_and_stay_session_local executor_construction_defers_sandbox_probe side_question skills::tests presets::tests delegation:: context_compaction::
+cargo test --locked --offline -p nxa-container --lib -- --test-threads=1
+cargo test --locked --offline -p nxa-server --test behavior --features session-tasks-internal -- extension_control:: writable_helpers:: a_profile_override read_only_submission --test-threads=1
+cargo test --locked --offline -p nxa-headless --test stdio --features session-tasks-internal -- helpers_run read_only_submit skills_catalog task_views_list strict_policy approval_denial --test-threads=1
+cargo test --locked --offline -p nxa-runtime --features session-tasks-internal --lib read_only_plan_excludes_task_tools_from_every_tool_view
+```
+
+### Size decision
+
+The combined cost exceeds the sum of the isolated compressed deltas. Use
+the measured range, not the sum. At the largest observed size recovery
+still needs 37,578 B for 1,420,000 B or 57,578 B for 1,400,000 B.
+The full prototype fits; **the full protocol is not yet proven to fit**.
+Repack each proposed extraction with its replacement before relying on it.
+
+**Separate recovery experiment.** In the archive left by `build.sh` with
+both overlays, run `sh scripts/package-macos-dmg.sh --measurement-companion OUT`
+twice with fresh output paths. This changes only the Container feature
+selection. The signed multicall was 4,409,024 B, the DMGs 1,439,410 and
+1,439,394 B. Compared to 1,457,574 B this saves 18,164–18,180 B, leaving
+the larger image 19,410 B over the first recovery target. The first image
+passed `check-macos-dmg.sh` for standalone workflows. Running
+`sh extensions/apps/container/package-backend.sh OUT/backend` in the same
+archive produced a separate 348,047 B download. No Docker workload was
+started; backend execution costs and parity are unverified here. Do not
+count this variant towards the integrated gate or remove Container yet.
+
 ## Task 22W — first Unix I/O split
 
 Local pre-cutover comparison on 2026-12-28, macOS 26.3.1 arm64, rustc

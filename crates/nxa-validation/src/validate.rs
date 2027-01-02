@@ -36,7 +36,9 @@ impl crate::CompiledSchema {
             return Err(input_error("arguments must be an object"));
         };
         validate_object(&self.root, &mut object)?;
-        let canonical = canonical_value(Value::Object(object));
+        let mut canonical = Value::Object(object);
+        // Also canonicalize when a downstream crate enables preserve_order.
+        canonical.sort_all_objects();
         let serialized = serde_json::to_string(&canonical)
             .map_err(|_| input_error("arguments could not be serialized"))?;
         if serialized.len() > max_bytes {
@@ -202,27 +204,6 @@ fn validate_number(schema: &NumberSchema, number: &serde_json::Number) -> Result
 
 fn type_mismatch() -> AgentError {
     input_error("argument type does not match the schema")
-}
-
-/// Rebuilds `value` with every object level sorted by UTF-8 byte order.
-///
-/// Sorting in this crate means the result does not depend on serde_json's
-/// `preserve_order` feature being off: insertion in sorted order stays
-/// sorted under either map backing.
-fn canonical_value(value: Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.into_iter().map(canonical_value).collect()),
-        Value::Object(object) => {
-            let mut entries: Vec<(String, Value)> = object.into_iter().collect();
-            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-            let mut sorted = Map::new();
-            for (key, value) in entries {
-                sorted.insert(key, canonical_value(value));
-            }
-            Value::Object(sorted)
-        }
-        scalar => scalar,
-    }
 }
 
 #[cfg(test)]

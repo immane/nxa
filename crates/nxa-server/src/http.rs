@@ -152,6 +152,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, HttpError> {
                 | "x-nxa-grant"
                 | "x-nxa-installation"
                 | "x-nxa-operation"
+                | "x-nxa-observation"
         ) && headers.contains_key(&name)
         {
             return Err(bad(400, "request header is repeated"));

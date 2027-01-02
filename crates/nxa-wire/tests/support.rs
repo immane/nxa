@@ -394,6 +394,7 @@ pub fn frames() -> Vec<(String, Frame)> {
                     max_sessions: 1,
                 },
                 workspace: Some(WorkspaceInfo {
+                    report: None,
                     root: Some("/tmp/project".to_owned()),
                     execution: None,
                 }),

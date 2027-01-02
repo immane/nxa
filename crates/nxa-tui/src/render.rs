@@ -1049,7 +1049,14 @@ fn render_body(state: &mut AppState, area: Rect, buf: &mut Buffer) {
     });
     if needs_bar && width > 1 {
         let total = state.total_height(text_width);
-        let mut bar = ScrollbarState::new(total)
+        // ratatui places the thumb at the end of the track when `position`
+        // reaches `content_length - 1`. The scrollable span is the history
+        // above the viewport, not the full history: passing `total` here
+        // leaves the thumb short of the bottom by one viewport's worth of
+        // content. Adding the viewport back through `viewport_content_length`
+        // then maps the thumb across the full track.
+        let scrollable = total.saturating_sub(content_height);
+        let mut bar = ScrollbarState::new(scrollable + 1)
             .position(view.hidden_above)
             .viewport_content_length(content_height);
         let bar_area = Rect {
@@ -2393,6 +2400,37 @@ mod tests {
         let frame = screen(&terminal);
         assert!(frame.contains("presentation-truncated"), "truncation shown");
         assert!(frame.contains("message number 19"), "tail stays visible");
+    }
+
+    #[test]
+    fn scrollbar_thumb_reaches_the_ends_of_its_track() {
+        let (mut state, mut terminal) = harness(40, 14);
+        started(&mut state, 0);
+        for index in 0..30 {
+            state.record_submitted(&format!("message number {index}"));
+        }
+        let body_rows = |terminal: &Terminal<TestBackend>| {
+            let frame = screen(terminal);
+            let rows: Vec<String> = frame.lines().map(str::to_owned).collect();
+            let composer_top = rows
+                .iter()
+                .position(|row| row.contains("composer (fixed)"))
+                .expect("composer border is visible");
+            rows[1..composer_top].to_vec()
+        };
+        draw(&mut state, &mut terminal, Focus::Viewport);
+        let body = body_rows(&terminal);
+        assert!(
+            body.last().is_some_and(|row| row.contains('▐')),
+            "at the live tail the thumb sits on the last body row: {body:?}"
+        );
+        state.scroll_landmark(crate::state::ViewportLandmark::Top);
+        draw(&mut state, &mut terminal, Focus::Viewport);
+        let body = body_rows(&terminal);
+        assert!(
+            body.first().is_some_and(|row| row.contains('▐')),
+            "at the history top the thumb sits on the first body row: {body:?}"
+        );
     }
 
     #[test]

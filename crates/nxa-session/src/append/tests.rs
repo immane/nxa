@@ -31,6 +31,38 @@ fn user(text: &str) -> ModelContextItem {
 fn run() -> RunId {
     RunId::new("run-1").unwrap()
 }
+
+#[test]
+fn branch_reopens_with_only_retained_history_and_never_replaces_an_existing_target() {
+    use crate::rewind::{RewindRequest, Settlement, fork_before};
+    let root = Root::new();
+    let mut store = root.open();
+    let cp = checkpoint("source", 7);
+    let id = cp.session();
+    let branch = SessionId::new("branch").unwrap();
+    store.initialize_session(&cp).unwrap();
+    store
+        .append_source_items(
+            id,
+            &run(),
+            &[
+                user("keep"),
+                ModelContextItem::assistant_text("answer", "done").unwrap(),
+                user("edit"),
+            ],
+        )
+        .unwrap();
+    let request = RewindRequest::new(3, 7, 3, Settlement::Idle);
+    let draft = fork_before(&mut store, id, &branch, &request).unwrap();
+    assert_eq!(draft.text, "edit");
+    assert!(fork_before(&mut store, id, &branch, &request).is_err());
+    drop(store);
+    let store = root.open();
+    let restored = crate::recover_session(&store, &branch).unwrap();
+    assert_eq!(restored.source_records().len(), 2);
+    assert_eq!(restored.source_records()[0].item(), &user("keep"));
+    assert_eq!(store.last_source_sequence(id).unwrap(), 3);
+}
 fn append(path: &Path, bytes: &[u8]) {
     let mut file = OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(bytes).unwrap();

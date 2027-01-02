@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "name": "review-deny",
+  "provider": "mock",
+  "model": "m",
+  "forbid_env": [
+    "TEST_OPERATOR",
+    "TEST_PROVIDER"
+  ],
+  "bindings": [
+    {
+      "role": "composition",
+      "principal": "review-deny-peer",
+      "installation": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "epoch": 22,
+      "capabilities": [
+        "review.result.v1"
+      ],
+      "behavior": {
+        "reviews": [
+          {
+            "action": "deny",
+            "reason": "REVIEW_DENIED missing validation"
+          }
+        ]
+      },
+      "forbid_body": [
+        "private answer",
+        "review request"
+      ]
+    }
+  ]
+}

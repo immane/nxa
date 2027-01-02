@@ -555,6 +555,54 @@ export const definitions = {
           }
         }
       },
+      "execution": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "backend",
+              "permission_mode"
+            ],
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "local"
+                ]
+              },
+              "permission_mode": {
+                "type": "string",
+                "enum": [
+                  "strict",
+                  "development",
+                  "unrestricted"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "backend",
+              "permission_mode"
+            ],
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "container"
+                ]
+              },
+              "permission_mode": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      },
       "workspace": {
         "type": [
           "object",
@@ -1721,6 +1769,13 @@ export type StdioReady = {
     max_frame_bytes: number;
     max_pending_requests: number;
     max_sessions: number;
+  };
+  execution?: {
+    backend: "local";
+    permission_mode: "strict" | "development" | "unrestricted";
+  } | {
+    backend: "none" | "container";
+    permission_mode: null;
   };
   workspace?: {
     root?: string | null;

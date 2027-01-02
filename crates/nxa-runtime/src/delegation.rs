@@ -280,6 +280,10 @@ pub(crate) struct Explorations {
 }
 
 impl Explorations {
+    pub(crate) fn admitted(&self) -> usize {
+        self.jobs.len()
+    }
+
     pub(crate) fn get(&self, id: &RequestId) -> Option<Arc<Job>> {
         self.jobs.get(id).cloned()
     }
@@ -384,6 +388,7 @@ pub(crate) struct Job {
     parent_completed: watch::Sender<bool>,
     preview: Mutex<ExplorationPreview>,
     authority: Option<Arc<dyn EditAuthority>>,
+    parent_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// A non-consuming notification and atomic claim for automatic queue delivery.
@@ -401,7 +406,7 @@ impl ExplorationHandoff {
         let mut completion = self.0.completion.subscribe();
         loop {
             match &*completion.borrow_and_update() {
-                Completion::Finished(_) if *parent.borrow_and_update() => return true,
+                Completion::Finished(_) if *parent.borrow_and_update() => return self.0.live(),
                 Completion::Collected | Completion::ParentStopped => return false,
                 _ => {}
             }
@@ -414,6 +419,9 @@ impl ExplorationHandoff {
 
     /// Claims only if the parent succeeded and the inbox accepts the result.
     pub fn offer(&self, accept: impl FnOnce(&ExplorationResult) -> bool) -> ExplorationClaim {
+        if !self.0.live() {
+            return ExplorationClaim::ParentStopped;
+        }
         if !*self.0.parent_completed.borrow() {
             return ExplorationClaim::Deferred;
         }
@@ -432,14 +440,42 @@ impl Job {
         Self::with_authority(None)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_authority(authority: Option<Arc<dyn EditAuthority>>) -> Arc<Self> {
+        Self::bound(authority, None)
+    }
+
+    pub(crate) fn bound(
+        authority: Option<Arc<dyn EditAuthority>>,
+        parent_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             cancel: watch::channel(false).0,
             completion: watch::channel(Completion::Pending).0,
             parent_completed: watch::channel(false).0,
             preview: Mutex::default(),
             authority,
+            parent_live,
         })
+    }
+
+    pub(crate) fn stop_pending(&self) -> bool {
+        let won = self.completion.send_if_modified(|state| {
+            if !matches!(state, Completion::Pending) {
+                return false;
+            }
+            *state = Completion::ParentStopped;
+            let mut preview = self.preview.lock().expect("child preview lock");
+            preview.status = Some(ChildStatus::Cancelled);
+            preview.text.clear();
+            preview.truncated = false;
+            true
+        });
+        if won {
+            self.revoke_edits();
+            self.cancel.send_replace(true);
+        }
+        won
     }
 
     fn stop(&self) {
@@ -460,9 +496,19 @@ impl Job {
         self.cancel.send_replace(true);
     }
 
+    fn live(&self) -> bool {
+        self.parent_live.as_ref().is_none_or(|live| live())
+    }
+
     pub(crate) fn preview(&self) -> ExplorationPreview {
         let mut preview = self.preview.lock().expect("child preview lock").clone();
         preview.edits = self.effects();
+        if !self.live() {
+            return ExplorationPreview {
+                status: Some(ChildStatus::Cancelled),
+                ..Default::default()
+            };
+        }
         preview
     }
 
@@ -479,6 +525,9 @@ impl Job {
     }
 
     fn append_preview(&self, text: &str, new_turn: bool) {
+        if !self.live() {
+            return;
+        }
         let mut preview = self.preview.lock().expect("child preview lock");
         if preview.status.is_some() {
             return;
@@ -496,6 +545,10 @@ impl Job {
     }
 
     pub(crate) fn finish(&self, result: ExplorationResult) {
+        if !self.live() {
+            self.stop();
+            return;
+        }
         self.completion.send_if_modified(|state| {
             if matches!(state, Completion::Pending) {
                 let mut preview = self.preview.lock().expect("child preview lock");
@@ -524,7 +577,7 @@ impl Job {
         &self,
         accept: impl FnOnce(&ExplorationResult) -> bool,
     ) -> ExplorationClaim {
-        if self.authority.is_some() {
+        if self.authority.is_some() && self.live() {
             return ExplorationClaim::Deferred;
         }
         self.claim(accept).0
@@ -539,6 +592,11 @@ impl Job {
         let mut claim = Claim::Pending;
         let mut collected = None;
         self.completion.send_if_modified(|state| {
+            if !self.live() {
+                claim = Claim::ParentStopped;
+                *state = Completion::ParentStopped;
+                return true;
+            }
             claim = match state {
                 Completion::Pending => Claim::Pending,
                 Completion::Collected => Claim::Collected,
@@ -578,6 +636,9 @@ impl Job {
                 Claim::Accepted => {
                     let mut result = result.expect("claim accepted result");
                     result.edits = self.effects();
+                    if !self.live() {
+                        return ExplorationWait::ParentStopped;
+                    }
                     return ExplorationWait::Finished(result);
                 }
                 Claim::Collected => return ExplorationWait::Collected,
@@ -609,6 +670,7 @@ impl Job {
         role: ExplorationRole,
     ) {
         let mut cancellation = self.cancel.subscribe();
+        let allow_preview = role != ExplorationRole::Propose && !runtime.reviews_task_result();
         let session = command.session.clone();
         let timed_out = Instant::now() >= deadline;
         let result = if *cancellation.borrow() || timed_out {
@@ -653,7 +715,7 @@ impl Job {
                         control_open = event.is_some();
                     }
                     event = data.recv(), if data_open => {
-                        if role != ExplorationRole::Propose
+                        if allow_preview
                             && let Some(event) = &event
                             && let EventPayload::AssistantTextDelta(fragment) = event.payload()
                         {
@@ -940,6 +1002,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revoked_parent_withholds_completed_preview_and_claim() {
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let check = live.clone();
+        let job = Job::bound(
+            None,
+            Some(Arc::new(move || {
+                check.load(std::sync::atomic::Ordering::SeqCst)
+            })),
+        );
+        let mut result = stopped(RunOutcome::Completed, false);
+        result.text = "private child result".into();
+        job.finish(result);
+        assert_eq!(job.preview().text, "private child result");
+        let handoff = ExplorationHandoff::new(job.clone());
+        job.parent_completed.send_replace(true);
+        live.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!handoff.ready().await);
+        assert_eq!(
+            handoff.offer(|_| panic!("revoked handoff")),
+            ExplorationClaim::ParentStopped
+        );
+        assert!(job.preview().text.is_empty());
+        assert_eq!(
+            job.try_deliver(|_| panic!("revoked delivery")),
+            ExplorationClaim::ParentStopped
+        );
+        assert_eq!(job.take().await, ExplorationWait::ParentStopped);
+    }
+
+    #[tokio::test]
     async fn exploration_claim_retains_declined_handoff_for_explicit_wait() {
         let job = Job::new();
         assert_eq!(
@@ -1001,6 +1093,19 @@ mod tests {
             )),
             other => panic!("unexpected claim: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn stopping_one_pending_child_does_not_consume_a_finished_sibling() {
+        let first = Job::new();
+        let second = Job::new();
+        second.finish(stopped(RunOutcome::Refused, false));
+        assert!(first.stop_pending());
+        assert!(!first.stop_pending());
+        assert!(!second.stop_pending());
+        first.finish(stopped(RunOutcome::Completed, false));
+        assert_eq!(first.take().await, ExplorationWait::ParentStopped);
+        assert!(matches!(second.take().await, ExplorationWait::Finished(_)));
     }
 
     #[tokio::test]

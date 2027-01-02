@@ -14,7 +14,7 @@ import tempfile
 from urllib.request import HTTPRedirectHandler, build_opener
 import zipfile
 
-from package import MAX_NOTICE_BYTES, TARGET, create_archive
+from package import MAX_NOTICE_BYTES, TARGET, create_archive, create_minimal_archive
 
 
 CLI_PROFILE = "release-package"
@@ -138,19 +138,58 @@ def build(root, destination, sdk_archive, offline):
         })
 
 
+def build_minimal(root, destination, offline):
+    """Build the console-only minimal variant and write a deterministic tar.gz."""
+    require_native_x64(root)
+    revision = source_revision(root)
+    with tempfile.TemporaryDirectory(prefix="nxa-windows-minimal-") as temporary:
+        rust = Path(temporary) / "rust"
+        command = [
+            "cargo", "build", "-p", "nxa-cli", "--bin", "nxa",
+            "--profile", CLI_PROFILE, "--target", TARGET, "--locked",
+            "--no-default-features", "--features", "session-tasks-internal",
+            "--target-dir", str(rust),
+        ]
+        if offline:
+            command.append("--offline")
+        env = os.environ.copy()
+        env["CARGO_ENCODED_RUSTFLAGS"] = "-Ctarget-feature=+crt-static"
+        subprocess.run(command, cwd=root, check=True, env=env)
+        if source_revision(root) != revision:
+            raise ValueError("source revision changed during the Windows build")
+        return create_minimal_archive(
+            root, rust / TARGET / CLI_PROFILE / "nxa.exe", destination, revision,
+            build_inputs={
+                "cli_features": ["session-tasks-internal"],
+                "cli_profile": CLI_PROFILE,
+                "static_crt": True,
+            },
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group(required=False)
     source.add_argument("--webview2-sdk-archive", type=Path, help=f"local {SDK_FILE}")
     source.add_argument("--fetch-build-sdk", action="store_true", help="fetch the pinned NuGet build SDK, not the Runtime")
+    parser.add_argument("--variant", choices=("full", "minimal"), default="full",
+                        help="Windows package variant to build (default: full)")
     parser.add_argument("--output-dir", type=Path, default=Path("dist"))
     parser.add_argument("--offline", action="store_true", help="require a local SDK and use cached Cargo dependencies")
     args = parser.parse_args()
-    if args.offline and args.fetch_build_sdk:
-        parser.error("--offline requires --webview2-sdk-archive")
+    if args.variant == "full":
+        if args.webview2_sdk_archive is None and not args.fetch_build_sdk:
+            parser.error("full build requires --webview2-sdk-archive or --fetch-build-sdk")
+        if args.offline and args.fetch_build_sdk:
+            parser.error("--offline requires --webview2-sdk-archive")
+    elif args.webview2_sdk_archive is not None or args.fetch_build_sdk:
+        parser.error("minimal build does not use WebView2 SDK options")
     root = Path(__file__).resolve().parents[2]
     try:
-        result = build(root, args.output_dir.resolve(), args.webview2_sdk_archive, args.offline)
+        if args.variant == "minimal":
+            result = build_minimal(root, args.output_dir.resolve(), args.offline)
+        else:
+            result = build(root, args.output_dir.resolve(), args.webview2_sdk_archive, args.offline)
     except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Windows build failed: {error}\n")
     print(f"{result} ({result.stat().st_size} bytes)")

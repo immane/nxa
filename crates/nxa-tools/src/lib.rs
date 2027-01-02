@@ -9,8 +9,8 @@
 //! compositions used by frontends. `development_file_tools` accepts exact
 //! canonical runtime scopes for external paths too. Runtime policy decides
 //! approvals, not the adapters.
-//! `host_exec` runs only behind an available mandatory
-//! platform sandbox and never falls back to an unsandboxed process.
+//! Strict and Development require their platform sandbox for `host_exec`.
+//! Only explicit Unrestricted startup installs the separate native executor.
 //! On Windows x64 MSVC, `project_read_tools` exposes project-local reads
 //! and listings. The Beta frontend also composes native search and
 //! create-only writes with sandboxed MXC PowerShell.
@@ -48,6 +48,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checkpoint;
 mod contract;
 
 #[cfg(unix)]
@@ -74,18 +75,21 @@ pub mod skills;
 pub use development::{
     LOCAL_TOOL_COUNT, development_file_tools, development_file_tools_with_settings,
     development_tools, development_tools_with_ownership, development_tools_with_settings,
-    project_read_tools, strict_tools, strict_tools_with_settings,
+    project_read_tools, strict_tools, strict_tools_with_settings, unrestricted_file_tools,
+    unrestricted_file_tools_with_ownership, unrestricted_file_tools_with_settings,
 };
 #[cfg(unix)]
 pub mod fs;
 
 #[cfg(unix)]
 pub use exec::SandboxedExecutor;
+#[cfg(unix)]
+pub use exec::native::NativeExecutor;
 #[cfg(all(
     feature = "session-tasks-internal",
     any(target_os = "macos", target_os = "linux")
 ))]
-pub use exec::tasks::SessionTasks;
+pub use exec::tasks::{SessionTasks, TransferError};
 #[cfg(unix)]
 pub use fs::{ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter};
 #[cfg(unix)]

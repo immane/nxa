@@ -29,8 +29,8 @@ pub use config::{
     encode_config_snapshot,
 };
 pub use envelope::{
-    DecodeError, Frame, Limits, MAX_REQUEST_ID_BYTES, Op, ProtocolRange, WIRE_REVISION, WireError,
-    WorkspaceInfo, decode, encode,
+    DecodeError, ExecutionReport, Frame, Limits, MAX_REQUEST_ID_BYTES, Op, ProtocolRange,
+    WIRE_REVISION, WireError, WorkspaceInfo, decode, encode,
 };
 pub use event::{
     decode_agent_error, decode_command_response, decode_run_event, decode_snapshot,

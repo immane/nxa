@@ -342,6 +342,7 @@ mod tests {
     fn reduced_settings_are_retained_and_sent_for_every_operation() {
         let mut settings = ToolsSettings {
             network_access: false,
+            permission_mode: None,
             list_entry_limit: 2,
             search_file_bytes: 7,
         };
@@ -379,6 +380,7 @@ mod tests {
                 request.tools,
                 ToolsSettings {
                     network_access: true,
+                    permission_mode: None,
                     list_entry_limit: 2,
                     search_file_bytes: 7
                 }
@@ -392,21 +394,25 @@ mod tests {
         for settings in [
             ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: 0,
                 search_file_bytes: 1,
             },
             ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: nxa_core::LIST_ENTRY_LIMIT + 1,
                 search_file_bytes: 1,
             },
             ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: 1,
                 search_file_bytes: 0,
             },
             ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: 1,
                 search_file_bytes: nxa_core::SEARCH_FILE_BYTES + 1,
             },

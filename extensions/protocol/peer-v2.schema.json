@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nxa.local/protocol/peer/v2",
+  "oneOf": [
+    {"$ref": "#/$defs/Hello"},
+    {"$ref": "#/$defs/Ready"},
+    {"$ref": "#/$defs/Refused"}
+  ],
+  "$defs": {
+    "RuntimeFrame": {
+      "type": "object",
+      "required": ["v", "kind", "id"],
+      "properties": {"v": {"const": 2}, "id": {"$ref": "#/$defs/Epoch"}},
+      "oneOf": [
+        {
+          "required": ["connection", "op", "body"],
+          "properties": {
+            "kind": {"const": "request"},
+            "connection": {"$ref": "#/$defs/Id"},
+            "op": {"enum": [
+              "session.create.v1", "session.list.v1", "session.inspect.v1", "session.history.v1",
+              "session.close.v1", "session.restore.v1", "receipt.read.v1", "run.submit.v1",
+              "run.snapshot.v1", "run.observe.v1", "run.cancel.v1", "run.steer.v1", "queue.add.v1",
+              "history.rewind.v1"
+            ]},
+            "body": {"type": "object"}
+          }
+        },
+        {
+          "required": ["status", "body"],
+          "properties": {
+            "kind": {"const": "reply"},
+            "status": {"type": "integer", "minimum": 100, "maximum": 599},
+            "body": {"type": "object"}
+          }
+        },
+        {
+          "required": ["op", "challenge", "body"],
+          "properties": {
+            "kind": {"const": "callback"},
+            "op": {"enum": [
+              "context.contribute.v1", "context.read.v1", "review.result.v1", "profile.constraints.v1",
+              "skill.contribute.v1", "approval.decision.v1", "tool.invoke.v1", "backend.execute.v1", "provider.stream.v1",
+              "checkpoint.capture.v1", "checkpoint.restore.v1"
+            ]},
+            "challenge": {"$ref": "#/$defs/Challenge"},
+            "body": {"type": "object"}
+          }
+        },
+        {
+          "required": ["challenge", "body"],
+          "properties": {
+            "kind": {"const": "result"}, "challenge": {"$ref": "#/$defs/Challenge"}, "body": {"type": "object"}
+          }
+        },
+        {"properties": {"kind": {"const": "cancel"}}}
+      ],
+      "unevaluatedProperties": false
+    },
+    "HistoryFrame": {
+      "type": "object",
+      "required": ["v", "kind", "id"],
+      "properties": {
+        "v": {"const": 2},
+        "id": {"$ref": "#/$defs/Epoch"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "request"}, "op": {"const": "history.revision.v1"}}, "required": ["op"]},
+        {"properties": {"kind": {"const": "callback"}, "op": {"const": "history.revision.v1"}, "challenge": {"$ref": "#/$defs/Challenge"}}, "required": ["op", "challenge"]},
+        {"properties": {"kind": {"const": "result"}, "challenge": {"$ref": "#/$defs/Challenge"}, "action": {"enum": ["continue", "deny"]}}, "required": ["challenge", "action"]},
+        {"properties": {"kind": {"const": "cancel"}}},
+        {"properties": {"kind": {"const": "reply"}, "status": {"enum": ["denied", "cancelled"]}}, "required": ["status"]},
+        {"properties": {"kind": {"const": "reply"}, "status": {"const": "completed"}, "revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}}, "required": ["status", "revision"]}
+      ],
+      "unevaluatedProperties": false
+    },
+    "Challenge": {"type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32},
+    "CheckFrame": {
+      "type": "object",
+      "required": ["v", "kind", "id"],
+      "properties": {
+        "v": {"const": 2},
+        "id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "request"}, "op": {"const": "transport.check.v1"}}, "required": ["op"]},
+        {"properties": {"kind": {"const": "event"}, "state": {"const": "started"}}, "required": ["state"]},
+        {"properties": {"kind": {"enum": ["callback", "result", "cancel"]}}},
+        {"properties": {"kind": {"const": "reply"}, "status": {"enum": ["completed", "cancelled", "busy", "stale"]}}, "required": ["status"]}
+      ],
+      "unevaluatedProperties": false
+    },
+    "Id": {"type": "string", "minLength": 1, "maxLength": 128, "not": {"pattern": "[^a-zA-Z0-9_.:-]"}},
+    "Epoch": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "Capabilities": {
+      "type": "array", "maxItems": 64, "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/Id",
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*\\.v[1-9][0-9]*$"
+      }
+    },
+    "Hello": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "kind", "revisions", "required", "optional"],
+      "properties": {
+        "v": {"const": 2}, "kind": {"const": "hello"},
+        "revisions": {
+          "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 1, "maximum": 65535}
+        },
+        "required": {"$ref": "#/$defs/Capabilities", "maxItems": 32},
+        "optional": {"$ref": "#/$defs/Capabilities", "maxItems": 32}
+      }
+    },
+    "Ready": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "kind", "revision", "connection", "epoch", "supported", "granted", "execution"],
+      "properties": {
+        "v": {"const": 2}, "kind": {"const": "ready"}, "revision": {"const": 2},
+        "connection": {"$ref": "#/$defs/Id"},
+        "epoch": {"$ref": "#/$defs/Epoch"},
+        "supported": {"$ref": "#/$defs/Capabilities"},
+        "granted": {"$ref": "#/$defs/Capabilities"},
+        "execution": {"$ref": "#/$defs/Execution"}
+      }
+    },
+    "Refused": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "kind", "code"],
+      "properties": {
+        "v": {"const": 2}, "kind": {"const": "refused"},
+        "code": {"enum": ["invalid-hello", "unsupported-revision", "unsupported-capability", "not-granted", "unavailable"]}
+      }
+    },
+    "Execution": {
+      "type": "object", "additionalProperties": false,
+      "required": ["backend", "permission_mode"],
+      "properties": {
+        "backend": {"enum": ["none", "local", "container", "external"]},
+        "backend_id": {"$ref": "#/$defs/Id"},
+        "permission_mode": {"enum": [null, "strict", "development", "unrestricted"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"backend": {"const": "local"}}},
+          "then": {"properties": {"permission_mode": {"type": "string"}}},
+          "else": {"properties": {"permission_mode": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"backend": {"const": "external"}}},
+          "then": {"required": ["backend_id"]},
+          "else": {"not": {"required": ["backend_id"]}}
+        }
+      ]
+    },
+    "Profile": {
+      "type": "object", "additionalProperties": false,
+      "required": ["read_only", "delegate", "tools"],
+      "properties": {
+        "read_only": {"type": "boolean"}, "delegate": {"type": "boolean"},
+        "tools": {"type": "array", "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/Id"}},
+        "model": {"$ref": "#/$defs/Id"}
+      }
+    },
+    "DecisionRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "tool", "action", "resources", "effects", "preview", "timeout_ms"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"}, "tool": {"$ref": "#/$defs/Id"},
+        "action": {"enum": ["read", "mutate", "execute", "unknown"]},
+        "resources": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/Id"}},
+        "effects": {
+          "type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": true,
+          "items": {"enum": ["read", "write", "process", "network", "irreversible", "unknown"]}
+        },
+        "context_ref": {"$ref": "#/$defs/Id"},
+        "preview": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000}
+      }
+    },
+    "Decision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "decision"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"}, "decision": {"enum": ["allow", "deny"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    },
+    "Operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "target"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/Id"},
+        "target": {"$ref": "#/$defs/Id"},
+        "expected_revision": {"$ref": "#/$defs/Id"}
+      }
+    },
+    "Receipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "epoch", "state"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/Id"},
+        "epoch": {"$ref": "#/$defs/Epoch"},
+        "state": {"enum": ["pending", "rejected", "accepted", "completed", "interrupted", "unknown"]},
+        "correlation": {"$ref": "#/$defs/Id"}
+      }
+    }
+  }
+}

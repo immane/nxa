@@ -86,14 +86,14 @@ fn task_budget_covers_extreme_snapshots_pages_and_identifiers() {
         run: run.clone(),
         call: call.clone(),
         notification: None,
-        state: Mutex::new(State {
+        state: Arc::new(Mutex::new(State {
             phase: Phase::Finished(
                 Instant::now(),
                 json!({"status":"cleanup_failed","exit_code":null,"signal":null}),
             ),
             ..State::default()
-        }),
-        changed: Condvar::new(),
+        })),
+        changed: Arc::new(Condvar::new()),
         _record: Slot::reserve(&EXTREME_RECORDS, 1).unwrap(),
     };
     let snapshot = task.snapshot(&task.state.lock().unwrap()).to_string();
@@ -420,11 +420,11 @@ fn maintenance_releases_expired_capacity_but_retains_pending_cleanup() {
             run: RunId::new("parent").unwrap(),
             call: CallId::new(id).unwrap(),
             notification: None,
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 phase,
                 ..State::default()
-            }),
-            changed: Condvar::new(),
+            })),
+            changed: Arc::new(Condvar::new()),
             _record: Slot::reserve(&RECORDS_IN_USE, 2).unwrap(),
         })
     };
@@ -456,8 +456,8 @@ fn failed_pipe_setup_still_reaps_the_group() {
         run: origin.run().unwrap().clone(),
         call: CallId::new("start").unwrap(),
         notification: None,
-        state: Mutex::default(),
-        changed: Condvar::new(),
+        state: Arc::new(Mutex::new(State::default())),
+        changed: Arc::new(Condvar::new()),
         _record: Slot::reserve(&HOST_RECORDS, 128).unwrap(),
     };
     let mut child = owner
@@ -483,7 +483,16 @@ fn failed_pipe_setup_still_reaps_the_group() {
         .read_exact(&mut marker)
         .unwrap();
     assert_eq!(&marker, b"ready\n");
-    let result = monitor(&mut child, &mut [], &job, &origin, &owner.0.authority);
+    let result = monitor(
+        &mut child,
+        &mut [],
+        &job.state,
+        &job.changed,
+        &origin,
+        &owner.0.authority,
+        None,
+    )
+    .value;
     assert_eq!(result["status"], "cleanup_failed");
     assert_eq!(result["signal"], 9);
     assert_eq!(
@@ -783,11 +792,11 @@ fn synthetic_task(
         run: RunId::new("run").unwrap(),
         call: CallId::new("call").unwrap(),
         notification,
-        state: Mutex::new(State {
+        state: Arc::new(Mutex::new(State {
             phase,
             ..State::default()
-        }),
-        changed: Condvar::new(),
+        })),
+        changed: Arc::new(Condvar::new()),
         _record: Slot::reserve(&RECORDS_IN_USE, 128).unwrap(),
     });
     owner.0.registry.lock().unwrap().jobs.push(task.clone());
@@ -799,6 +808,17 @@ fn finish_task(task: &Task) {
         Instant::now(),
         json!({"status":"exited","exit_code":0,"signal":null}),
     );
+}
+
+fn wait_for_marker(path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "foreground command did not start"
+        );
+        thread::sleep(TICK);
+    }
 }
 
 #[test]
@@ -1112,4 +1132,364 @@ fn inspect_observation_does_not_consume_completion_notification() {
     assert_eq!(page["text"], "");
     assert!(notice.offer(now, |_, _| true));
     assert!(!notice.offer(now, |_, _| true));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+fn foreground_transfer_keeps_one_process_output_and_exit() {
+    let (root, owner) = fixture();
+    let [exec, control] = owner.tools();
+    let session = SessionId::new("session").unwrap();
+    let run = RunId::new("run").unwrap();
+    let call = CallId::new("call-1").unwrap();
+    let ctx = context("run", "exec:workspace", CancellationToken::new());
+    let script = "echo $$ >> launches; printf 'before\\n'; : > ready; i=0; while [ ! -f release ] && [ \"$i\" -lt 500 ]; do i=$((i+1)); sleep 0.01; done; echo $$ > finished; printf 'after\\n'; exit 7";
+    let receipt = thread::scope(|scope| {
+        let foreground = scope.spawn(|| {
+            invoke(
+                &exec,
+                &ctx,
+                "call-1",
+                json!({"argv":["/bin/sh","-c",script]}),
+            )
+        });
+        wait_for_marker(&root.0.join("ready"));
+        let receipt = owner
+            .transfer_foreground(&session, &run, &call)
+            .expect("transfer");
+        assert_eq!(receipt["started"], true);
+        let outcome = foreground.join().unwrap();
+        assert_eq!(
+            outcome.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            outcome.content()
+        );
+        assert_eq!(value(outcome), receipt);
+        assert_eq!(
+            owner.transfer_foreground(&session, &run, &call).unwrap(),
+            receipt,
+            "call-identity retries share one receipt"
+        );
+        let observer = context("observer", "tool:task", CancellationToken::new());
+        let task_id = receipt["task_id"].clone();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let page = value(invoke(
+                &control,
+                &observer,
+                "output",
+                json!({"action":"output","task_id":task_id}),
+            ));
+            if page["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("before"))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "pre-transfer output missing");
+            thread::sleep(TICK);
+        }
+        std::fs::write(root.0.join("release"), "").unwrap();
+        let terminal = value(invoke(
+            &control,
+            &observer,
+            "wait",
+            json!({"action":"wait","task_id":task_id}),
+        ));
+        assert_eq!(terminal["status"], "exited");
+        assert_eq!(terminal["exit_code"], 7);
+        assert_eq!(terminal["run"], "run");
+        assert_eq!(terminal["call"], "call-1");
+        let mut offset = 0;
+        let mut text = String::new();
+        loop {
+            let page = value(invoke(
+                &control,
+                &observer,
+                "output",
+                json!({"action":"output","task_id":task_id,"stream":"stdout","offset":offset}),
+            ));
+            text.push_str(page["text"].as_str().unwrap());
+            let next = page["next"].as_u64().unwrap();
+            if next >= page["end"].as_u64().unwrap() {
+                break;
+            }
+            offset = next;
+        }
+        assert_eq!(text, "before\nafter\n");
+        assert_eq!(
+            std::fs::read(root.0.join("launches")).unwrap(),
+            std::fs::read(root.0.join("finished")).unwrap(),
+            "the same shell PID must survive the transfer"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "the foreground process is launched once"
+        );
+        assert_eq!(
+            owner
+                .inspect("list", None, None, 0)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        receipt
+    });
+    assert_eq!(receipt["started"], true);
+    assert!(owner.close());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+fn foreground_transfer_requires_exact_identity_and_live_authority() {
+    let root = scratch();
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let granted = live.clone();
+    let owner = SessionTasks::new(SessionId::new("session").unwrap(), &root.0, false)
+        .unwrap()
+        .with_authorization(move || granted.load(Ordering::Acquire));
+    {
+        let _guard = session::TEST_PROBE.lock().unwrap();
+        assert!(owner.0.exec.sandbox_available());
+    }
+    let [exec, _] = owner.tools();
+    let session = SessionId::new("session").unwrap();
+    let wrong_session = SessionId::new("other").unwrap();
+    let run = RunId::new("run").unwrap();
+    let call = CallId::new("call-auth").unwrap();
+    assert_eq!(
+        owner
+            .transfer_foreground(&wrong_session, &run, &call)
+            .unwrap_err(),
+        TransferError::WrongSession
+    );
+    let token = CancellationToken::new();
+    let ctx = context("run", "exec:workspace", token);
+    let script = ": > ready; exec /bin/sleep 20";
+    let error = thread::scope(|scope| {
+        let foreground = scope.spawn(|| {
+            invoke(
+                &exec,
+                &ctx,
+                "call-auth",
+                json!({"argv":["/bin/sh","-c",script]}),
+            )
+        });
+        wait_for_marker(&root.0.join("ready"));
+        assert_eq!(
+            owner
+                .transfer_foreground(&session, &RunId::new("other").unwrap(), &call)
+                .unwrap_err(),
+            TransferError::UnknownForeground
+        );
+        assert_eq!(
+            owner
+                .transfer_foreground(&session, &run, &CallId::new("other").unwrap())
+                .unwrap_err(),
+            TransferError::UnknownForeground
+        );
+        live.store(false, Ordering::Release);
+        let error = owner
+            .transfer_foreground(&session, &run, &call)
+            .unwrap_err();
+        assert_eq!(error, TransferError::InactiveScope);
+        let outcome = foreground.join().unwrap();
+        assert_eq!(
+            outcome.status(),
+            ExecutionStatus::Cancelled,
+            "{}",
+            outcome.content()
+        );
+        error
+    });
+    assert_eq!(error, TransferError::InactiveScope);
+    assert!(owner.close());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+fn foreground_transfer_refuses_capacity_and_leaves_foreground_running() {
+    let (root, owner) = fixture();
+    let [exec, _] = owner.tools();
+    let background = context("bg", "exec:background", CancellationToken::new());
+    for id in ["bg1", "bg2"] {
+        assert_eq!(
+            value(invoke(
+                &exec,
+                &background,
+                id,
+                command("exec /bin/sleep 20")
+            ))["started"],
+            true
+        );
+    }
+    let token = CancellationToken::new();
+    let ctx = context("fg", "exec:workspace", token.clone());
+    let session = SessionId::new("session").unwrap();
+    let run = RunId::new("fg").unwrap();
+    let call = CallId::new("fg-call").unwrap();
+    let script = ": > ready; exec /bin/sleep 20";
+    let error = thread::scope(|scope| {
+        let foreground = scope.spawn(|| {
+            invoke(
+                &exec,
+                &ctx,
+                "fg-call",
+                json!({"argv":["/bin/sh","-c",script]}),
+            )
+        });
+        wait_for_marker(&root.0.join("ready"));
+        let error = owner
+            .transfer_foreground(&session, &run, &call)
+            .unwrap_err();
+        assert_eq!(error, TransferError::Capacity);
+        token.cancel();
+        let outcome = foreground.join().unwrap();
+        assert_eq!(
+            outcome.status(),
+            ExecutionStatus::Cancelled,
+            "{}",
+            outcome.content()
+        );
+        error
+    });
+    assert_eq!(error, TransferError::Capacity);
+    assert_eq!(
+        owner
+            .inspect("list", None, None, 0)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(owner.close());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+fn transferred_foreground_preserves_deadline_and_cleanup_owner() {
+    let (root, owner) = fixture();
+    let [exec, control] = owner.tools();
+    let token = CancellationToken::new();
+    let deadline = Instant::now() + Duration::from_millis(350);
+    let ctx = ToolContext::new(
+        16384,
+        Duration::from_millis(350),
+        false,
+        ApprovedScope::new("exec:workspace").unwrap(),
+    )
+    .unwrap()
+    .with_source_scope(
+        SessionId::new("session").unwrap(),
+        RunId::new("run").unwrap(),
+    )
+    .with_control(token, deadline);
+    let session = SessionId::new("session").unwrap();
+    let run = RunId::new("run").unwrap();
+    let call = CallId::new("call-deadline").unwrap();
+    let script = ": > ready; exec /bin/sleep 20";
+    let receipt = thread::scope(|scope| {
+        let foreground = scope.spawn(|| {
+            invoke(
+                &exec,
+                &ctx,
+                "call-deadline",
+                json!({"argv":["/bin/sh","-c",script]}),
+            )
+        });
+        wait_for_marker(&root.0.join("ready"));
+        let receipt = owner
+            .transfer_foreground(&session, &run, &call)
+            .expect("transfer");
+        let outcome = foreground.join().unwrap();
+        assert_eq!(
+            outcome.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            outcome.content()
+        );
+        assert_eq!(value(outcome), receipt);
+        receipt
+    });
+    let observer = context("observer", "tool:task", CancellationToken::new());
+    let terminal = value(invoke(
+        &control,
+        &observer,
+        "wait",
+        json!({"action":"wait","task_id":receipt["task_id"]}),
+    ));
+    assert_eq!(terminal["status"], "timed_out");
+    assert!(!owner.busy());
+    assert!(owner.close());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+fn foreground_exit_wins_without_a_transfer_receipt() {
+    let (_root, owner) = fixture();
+    let [exec, _] = owner.tools();
+    let ctx = context("run", "exec:workspace", CancellationToken::new());
+    let outcome = invoke(
+        &exec,
+        &ctx,
+        "call-exit",
+        json!({"background":false,"argv":["/bin/sh","-c","printf done; exit 9"]}),
+    );
+    assert_eq!(outcome.status(), ExecutionStatus::Failed);
+    let content = outcome.content();
+    assert!(content.contains("exit status 9"), "{content}");
+    assert!(content.contains("done"), "{content}");
+    let session = SessionId::new("session").unwrap();
+    let error = owner
+        .transfer_foreground(
+            &session,
+            &RunId::new("run").unwrap(),
+            &CallId::new("call-exit").unwrap(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TransferError::UnknownForeground | TransferError::NotRunning
+        ),
+        "{error:?}"
+    );
+    assert!(
+        owner
+            .inspect("list", None, None, 0)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!owner.busy());
+    assert!(owner.close());
 }

@@ -75,6 +75,109 @@ fn check_config_reports_success_on_stdout() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn permission_mode_is_resolved_before_checks_or_effective_printing() {
+    let fixture = Fixture::new("mode-report");
+    let config = fixture.valid_config();
+    let base = fixture
+        .base_config(r#"{"revision":1,"defaults":{"tools":{"permission_mode":"unrestricted"}}}"#);
+    let root = fixture.directory.to_str().unwrap();
+    for flag in ["--check-config", "--print-effective-config"] {
+        let output = run(
+            &config,
+            &base,
+            &[
+                "--tools",
+                "real",
+                "--tools-root",
+                root,
+                "--strict-tools",
+                flag,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"nxa-server: permission mode conflicts with strict tools\n"
+        );
+    }
+    let output = run(
+        &config,
+        &base,
+        &[
+            "--tools",
+            "real",
+            "--tools-root",
+            root,
+            "--print-effective-config",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["execution"],
+        serde_json::json!({"backend":"local","permission_mode":"unrestricted"})
+    );
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn mixed_legacy_strict_active_layers_resolve_default_and_operator_modes() {
+    let fixture = Fixture::new("mixed-legacy-strict");
+    let config = fixture.valid_config();
+    let base = fixture.base_config(r#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#);
+    let overlay = fixture.path("overlay.jsonc");
+    std::fs::write(
+        &overlay,
+        r#"{"revision":1,"profiles":{"server":{"launch":{"strict_tools":false}}}}"#,
+    )
+    .unwrap();
+    let overlay = overlay.to_str().unwrap();
+    let root = fixture.directory.to_str().unwrap();
+    let invoke = |extra: &[&str]| {
+        let mut args = vec![
+            "--config-overlay",
+            overlay,
+            "--tools",
+            "real",
+            "--tools-root",
+            root,
+        ];
+        args.extend_from_slice(extra);
+        run(&config, &base, &args)
+    };
+
+    let output = invoke(&["--print-effective-config"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["execution"],
+        serde_json::json!({"backend":"local","permission_mode":"development"})
+    );
+
+    for flag in ["--check-config", "--print-effective-config"] {
+        for mode in ["development", "unrestricted"] {
+            let output = invoke(&["--network", "enabled", "--permission-mode", mode, flag]);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                b"nxa-server: permission mode conflicts with strict tools\n"
+            );
+        }
+    }
+
+    let output = invoke(&["--permission-mode", "strict", "--print-effective-config"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["execution"],
+        serde_json::json!({"backend":"local","permission_mode":"strict"})
+    );
+}
+
+#[test]
 fn invalid_configuration_reports_the_path_and_exits_one() {
     let fixture = Fixture::new("check-invalid");
     let config = fixture.path("config.json");

@@ -45,6 +45,7 @@ pub struct LaunchRequest {
     pub port: Option<u16>,
     pub tools: Option<ServerToolsMode>,
     pub strict_tools: bool,
+    pub permission_mode: Option<nxa_config::PermissionMode>,
     pub tools_root: Option<String>,
     pub execution: Option<ExecutionMode>,
     pub gateway_image: Option<String>,
@@ -188,6 +189,8 @@ pub enum BootstrapError {
     WindowsProviderConfigurationRequiresEnvironmentCredentials,
     /// The execution, tools, and image combination is invalid.
     InvalidLaunchSelection,
+    /// Static, field-only diagnostic from local permission resolution.
+    PermissionMode(&'static str),
     /// Native Windows only accepts real strict read/list tools.
     WindowsRealToolsRequireStrict,
     /// Native Windows binds session history through the verified checkout
@@ -246,6 +249,12 @@ fn load_unbound_configuration(
         }
     };
     settings.override_tool_network(request.network_access);
+    let launch = settings.launch();
+    let real = request.tools.or(launch.server_tools) == Some(ServerToolsMode::Real);
+    let local = request.execution.or(launch.execution) != Some(ExecutionMode::Container);
+    settings
+        .resolve_permission_mode(request.permission_mode, request.strict_tools, real && local)
+        .map_err(BootstrapError::PermissionMode)?;
     Ok(LoadedConfiguration {
         config,
         config_path,
@@ -273,7 +282,7 @@ pub fn load_windows_desktop_configuration(
     request: &mut LaunchRequest,
 ) -> Result<LoadedConfiguration, BootstrapError> {
     let loaded = load_unbound_configuration(request)?;
-    let options = resolve_launch_options(request, loaded.settings.launch());
+    let options = resolve_launch_options(request, &loaded.settings);
     if !request.windows_beta || options.port != 0 || options.auth_token_env.is_some() {
         return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
     }
@@ -302,7 +311,7 @@ fn bind_windows_configuration(
     request: &LaunchRequest,
     mut loaded: LoadedConfiguration,
 ) -> Result<LoadedConfiguration, BootstrapError> {
-    let options = resolve_launch_options(request, loaded.settings.launch());
+    let options = resolve_launch_options(request, &loaded.settings);
     ensure_windows_beta_selection(request, &options)?;
     if let Some(path) = resolve_path(request.config.as_deref()) {
         loaded.config = load_windows_provider_document(&path)?;
@@ -428,15 +437,18 @@ struct LaunchOptions {
 
 fn resolve_launch_options(
     request: &LaunchRequest,
-    launch: &nxa_config::LaunchSettings,
+    settings: &nxa_config::EffectiveSettings,
 ) -> LaunchOptions {
+    let launch = settings.launch();
     LaunchOptions {
         port: request.port.or(launch.server_port).unwrap_or(DEFAULT_PORT),
         tools_real: request
             .tools
             .or(launch.server_tools)
             .is_some_and(|mode| mode == ServerToolsMode::Real),
-        strict_tools: request.strict_tools || launch.strict_tools.unwrap_or(false),
+        strict_tools: request.strict_tools
+            || launch.strict_tools.unwrap_or(false)
+            || settings.permission_mode() == Some(nxa_config::PermissionMode::Strict),
         tools_root: request
             .tools_root
             .clone()
@@ -510,7 +522,7 @@ pub fn resolve_launch(
     let config = loaded.config.clone();
     let config_path = loaded.config_path.clone();
     let settings = loaded.settings.clone();
-    let options = resolve_launch_options(request, settings.launch());
+    let options = resolve_launch_options(request, &settings);
     ensure_windows_beta_selection(request, &options)?;
     let gateway_image = request.gateway_image.clone().or_else(|| {
         (options.execution == ExecutionMode::Container)
@@ -1021,6 +1033,7 @@ mod tests {
             port: None,
             tools: None,
             strict_tools: false,
+            permission_mode: None,
             tools_root: None,
             execution: None,
             gateway_image: None,

@@ -3,18 +3,202 @@
 //! Transport-neutral control, receipts, observation projection and protocol
 //! helpers live in the `nxa-extensions` crate. This child module only binds
 //! them to Server/Session ownership, runtime admission and the shared
-//! single-reader SSE slot.
+//! single-reader SSE slot or the independently buffered projection.
 
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Arc;
 
 use nxa_core::{CommandReply, GetSnapshotCommand, RequestId, RunId};
-use nxa_extensions::observation::{Projection, ProjectionOutcome};
+use nxa_extensions::observation::{PollOutcome, Projection, ProjectionHub, ProjectionOutcome};
 use nxa_runtime::transport::OrderedEventConsumer;
 use serde_json::Value;
 
 use super::*;
+mod receipts;
+mod sessions;
+
+// Keep stream resource bounds independent of history ownership retention.
+const MAX_STREAM_RECORDS: usize = 32;
+
+pub(super) type Owner = Box<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
+
+pub(super) fn owner(lease: nxa_extensions::control::SessionLease) -> Owner {
+    Box::new(move |session, token| lease.owns(session, token))
+}
+
+pub(super) fn check_owner(owner: &Option<Owner>, session: &SessionId) -> Result<(), SessionError> {
+    if owner
+        .as_ref()
+        .is_some_and(|live| !live(session.as_str(), None))
+    {
+        return Err(SessionError::new(403, "session authority withdrawn"));
+    }
+    Ok(())
+}
+
+/// Install the optional HTTP entry point and its authority together. The
+/// standalone launcher never installs this adapter.
+pub(super) trait Adapter: Send + Sync {
+    fn route(
+        &self,
+        server: &Arc<Server>,
+        request: &Request,
+        stream: &mut TcpStream,
+    ) -> Option<Response>;
+    fn live(&self, scope: &ExtensionQueueScope) -> bool;
+    fn correlate_queued_run(
+        &self,
+        scope: &nxa_extensions::control::OperationScope,
+        operation_id: &str,
+        run: &str,
+    ) -> Result<(), nxa_extensions::control::ControlError>;
+    fn prepare(
+        &self,
+        scope: &ExtensionQueueScope,
+        runtime: Runtime,
+        model: Option<&str>,
+    ) -> Result<(Runtime, Option<Arc<IndependentProjection>>), Response>;
+}
+
+impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
+    fn route(
+        &self,
+        server: &Arc<Server>,
+        request: &Request,
+        stream: &mut TcpStream,
+    ) -> Option<Response> {
+        if request.method == "GET"
+            && nxa_extensions::protocol::events_target(request.route_path()).is_some()
+        {
+            server.extension_events_route(request, self, stream)
+        } else {
+            Some(server.extension_route(request, self))
+        }
+    }
+
+    fn live(&self, scope: &ExtensionQueueScope) -> bool {
+        self.authorize_session(
+            &scope.token,
+            &scope.installation,
+            nxa_extensions::control::Operation::RunSubmit,
+            &scope.session,
+        )
+        .is_ok()
+    }
+
+    fn correlate_queued_run(
+        &self,
+        scope: &nxa_extensions::control::OperationScope,
+        operation_id: &str,
+        run: &str,
+    ) -> Result<(), nxa_extensions::control::ControlError> {
+        nxa_extensions::control::ExtensionControl::correlate_queued_run(
+            self.as_ref(),
+            scope,
+            operation_id,
+            run,
+        )
+    }
+
+    fn prepare(
+        &self,
+        scope: &ExtensionQueueScope,
+        mut runtime: Runtime,
+        model: Option<&str>,
+    ) -> Result<(Runtime, Option<Arc<IndependentProjection>>), Response> {
+        use nxa_extensions::control::Operation;
+        let authorize = |operation| {
+            self.authorize_session(&scope.token, &scope.installation, operation, &scope.session)
+        };
+        let grant = authorize(Operation::RunSubmit).map_err(extension_error)?;
+        runtime = runtime.with_authority(move || grant.recheck().is_ok());
+        if let Some(profile) = &scope.profile {
+            if model != Some(profile.model()) {
+                return Err(error_response(409, "profile model binding changed"));
+            }
+            runtime = runtime.constrained(nxa_runtime::runtime::RunConstraints {
+                read_only: true,
+                delegate: false,
+                tools: profile.tools().clone(),
+            });
+        }
+        // Attach before submission so even inline completion is observed.
+        let projection = authorize(Operation::RunObserve).ok().map(|observer| {
+            let lifecycle = authorize(Operation::RunLifecycle)
+                .is_ok_and(|view| view.generation() == observer.generation());
+            Arc::new(IndependentProjection::new(observer.generation(), lifecycle))
+        });
+        if let Some(sink) = projection.clone() {
+            runtime = runtime.with_event_observer(move |event| sink.publish(event));
+        }
+        Ok((runtime, projection))
+    }
+}
+
+/// A single bounded projection retained from admission, independent of
+/// operator consumption. Never hold this lock across socket I/O or auth.
+pub(super) struct IndependentProjection {
+    epoch: u64,
+    lifecycle: bool,
+    state: Mutex<Option<(ProjectionHub, u64)>>,
+    changed: std::sync::Condvar,
+}
+
+impl IndependentProjection {
+    pub(super) fn new(epoch: u64, lifecycle: bool) -> Self {
+        Self {
+            epoch,
+            lifecycle,
+            state: Mutex::new(None),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    pub(super) fn publish(&self, event: &nxa_core::RunEvent) {
+        let mut state = self.state.lock().expect("projection lockable");
+        let (hub, _) = state.get_or_insert_with(|| {
+            let project = if self.lifecycle {
+                Projection::lifecycle
+            } else {
+                Projection::new
+            };
+            let mut hub = ProjectionHub::with_limits(
+                project(self.epoch, event.session().as_str(), event.run().as_str()),
+                1,
+                nxa_extensions::observation::MAX_SUBSCRIBER_EVENTS,
+                nxa_extensions::observation::MAX_SUBSCRIBER_BYTES,
+            );
+            let id = hub.subscribe().expect("fresh projection has capacity");
+            (hub, id)
+        });
+        // Source loss closes the hub and becomes an explicit gap at poll.
+        if !matches!(
+            hub.publish(self.epoch, event),
+            Ok(ProjectionOutcome::Filtered)
+        ) {
+            self.changed.notify_one();
+        }
+    }
+
+    pub(super) fn next(&self) -> PollOutcome {
+        let mut state = self.state.lock().expect("projection lockable");
+        let poll = |state: &mut Option<(ProjectionHub, u64)>| {
+            state
+                .as_mut()
+                .map_or(PollOutcome::Empty, |(hub, id)| hub.poll(*id))
+        };
+        let outcome = poll(&mut state);
+        if outcome != PollOutcome::Empty {
+            return outcome;
+        }
+        let (mut state, _) = self
+            .changed
+            .wait_timeout(state, Duration::from_secs(1))
+            .expect("projection lockable");
+        poll(&mut state)
+    }
+}
 
 impl Server {
     /// Experimental scoped SSE event projection. Uses the same single
@@ -65,7 +249,9 @@ impl Server {
                 nxa_extensions::control::ControlError::Forbidden,
             ));
         };
-        if !Self::extension_owned(&entry, grant) {
+        if !Self::extension_owned(&entry, grant)
+            || !Self::extension_run_owned(&entry, &run, grant, installation, session)
+        {
             return Some(extension_error(
                 nxa_extensions::control::ControlError::Forbidden,
             ));
@@ -87,10 +273,78 @@ impl Server {
             return Some(error_response(404, "unknown run"));
         }
         drop(runtime);
-        if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
-            return Some(extension_error(
-                nxa_extensions::control::ControlError::Forbidden,
-            ));
+        if let Some(mode) = request.header("x-nxa-observation") {
+            if mode != "independent-v1" {
+                return Some(error_response(400, "unsupported observation mode"));
+            }
+            let authorized = || {
+                scoped.recheck().is_ok()
+                    && Self::extension_owned(&entry, grant)
+                    && Self::extension_run_owned(&entry, &run, grant, installation, session)
+                    && self
+                        .session(session)
+                        .is_some_and(|live| Arc::ptr_eq(&live, &entry))
+            };
+            drop(admission);
+            if !authorized() {
+                return Some(extension_error(
+                    nxa_extensions::control::ControlError::Forbidden,
+                ));
+            }
+            let projection = {
+                let mut retained = entry.projections.lock().expect("projections lockable");
+                let Some(index) = retained.iter().position(|(id, projection)| {
+                    id == &run && projection.epoch == scoped.generation()
+                }) else {
+                    return Some(error_response(
+                        409,
+                        "projection unavailable; recover with snapshot",
+                    ));
+                };
+                retained.remove(index).expect("matched projection").1
+            };
+            let lifecycle = if projection.lifecycle {
+                match control.authorize_session(
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::RunLifecycle,
+                    session,
+                ) {
+                    Ok(view) if view.generation() == projection.epoch => Some(view),
+                    _ => {
+                        return Some(extension_error(
+                            nxa_extensions::control::ControlError::Forbidden,
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            let can_deliver =
+                || authorized() && lifecycle.as_ref().is_none_or(|view| view.recheck().is_ok());
+            if !can_deliver() || http::write_sse_headers(stream).is_err() {
+                return None;
+            }
+            loop {
+                let next = projection.next();
+                if !can_deliver() {
+                    break;
+                }
+                let (line, done) = match next {
+                    PollOutcome::Next(event) => {
+                        (format!("data: {}\n\n", event.to_json()), event.terminal)
+                    }
+                    PollOutcome::Empty => (": idle\n\n".to_owned(), false),
+                    PollOutcome::Gap(_) | PollOutcome::Unknown => (
+                        ": projection gap; reconnect with snapshot\n\n".to_owned(),
+                        true,
+                    ),
+                };
+                if stream.write_all(line.as_bytes()).is_err() || done {
+                    break;
+                }
+            }
+            return None;
         }
         {
             let mut streaming = entry.streaming.lock().expect("stream flag lockable");
@@ -99,7 +353,7 @@ impl Server {
             }
             let pending = entry.pending.lock().expect("pending lockable");
             if pending.runnable_drain().is_some()
-                || pending.deferred_drains.len() >= MAX_EXTENSION_RUNS
+                || pending.deferred_drains.len() >= MAX_STREAM_RECORDS
                 || (!pending.can_receive_more() && !pending.has_run(&run))
             {
                 return Some(error_response(409, "event drain pending"));
@@ -150,7 +404,7 @@ impl Server {
                 .lock()
                 .expect("scoped observed lockable");
             let pending = entry.pending.lock().expect("pending lockable");
-            while observed.len() >= MAX_EXTENSION_RUNS {
+            while observed.len() >= MAX_STREAM_RECORDS {
                 let index = observed
                     .iter()
                     .position(|id| !pending.deferred_drains.contains(id))
@@ -434,7 +688,7 @@ impl Server {
     }
 
     /// Experimental scoped extension routes. Only reachable when a trusted
-    /// host installed an `ExtensionControl`; the binary never does so.
+    /// host installed an `ExtensionControl`.
     pub(super) fn extension_route(
         self: &Arc<Self>,
         request: &Request,
@@ -454,14 +708,52 @@ impl Server {
         };
         let segments: Vec<&str> = request.route_path().split('/').collect();
         match (request.method.as_str(), segments.as_slice()) {
+            ("GET", ["", "extensions", "v1", "sessions"]) => {
+                self.extension_sessions(control, request, grant, installation, None)
+            }
+            ("GET", ["", "extensions", "v1", "sessions", session]) => {
+                self.extension_sessions(control, request, grant, installation, Some(session))
+            }
+            (
+                "GET",
+                [
+                    "",
+                    "extensions",
+                    "v1",
+                    "sessions",
+                    session,
+                    "history",
+                    after,
+                ],
+            ) => self.extension_history(control, request, grant, installation, session, after),
+            ("POST", ["", "extensions", "v1", "sessions", session, "close"]) => {
+                self.extension_close(control, request, grant, installation, session)
+            }
+            (
+                "GET",
+                [
+                    "",
+                    "extensions",
+                    "v1",
+                    "sessions",
+                    session,
+                    "receipts",
+                    generation,
+                    operation,
+                ],
+            ) if !session.is_empty() && !generation.is_empty() && !operation.is_empty() => {
+                if request.path.contains('?') {
+                    return error_response(400, "invalid extension request");
+                }
+                self.extension_receipt(control, grant, installation, session, generation, operation)
+            }
             ("GET", ["", "extensions", "v1", "capabilities"]) => {
                 if request.path.contains('?') {
                     return error_response(400, "invalid extension request");
                 }
                 match control.discover(grant, installation) {
-                    Ok(view) => json_response(
-                        200,
-                        body_json(serde_json::json!({
+                    Ok(view) => {
+                        let mut capabilities = serde_json::json!({
                             "protocol": { "min": 1, "max": 1 },
                             "features": view.operations,
                             "models": view.models,
@@ -472,8 +764,16 @@ impl Server {
                                 "accepted_runs": view.accepted_runs,
                             },
                             "epoch": view.generation,
-                        })),
-                    ),
+                        });
+                        if let Some(mode) = request.header("x-nxa-observation") {
+                            if mode != "independent-v1" {
+                                return error_response(400, "unsupported observation mode");
+                            }
+                            capabilities["independent_observation"] =
+                                Value::Bool(view.operations.contains(&"run.observe"));
+                        }
+                        json_response(200, body_json(capabilities))
+                    }
                     Err(error) => extension_error(error),
                 }
             }
@@ -534,14 +834,15 @@ impl Server {
                     &normalized,
                     correlation,
                     || {
-                        if let Err(error) = control.bind_session(
+                        let lease = match control.lease_session(
                             grant,
                             installation,
                             nxa_extensions::control::Operation::SessionCreate,
                             &token,
                         ) {
-                            return extension_error(error);
-                        }
+                            Ok(lease) => lease,
+                            Err(error) => return extension_error(error),
+                        };
                         match self.build_session(
                             session,
                             Some(provider),
@@ -549,17 +850,17 @@ impl Server {
                             Some(&project),
                             false,
                             false,
-                            Some(grant),
+                            Some(owner(lease)),
                             false,
                         ) {
                             Ok(_) => json_response(
                                 201,
-                                body_json(serde_json::json!({ "session": token })),
+                                body_json(serde_json::json!({
+                                    "session": token,
+                                    "execution": self.execution_report(),
+                                })),
                             ),
-                            Err(_) => {
-                                control.release_session(grant, &token);
-                                error_response(400, "session could not be created")
-                            }
+                            Err(_) => error_response(400, "session could not be created"),
                         }
                     },
                 )
@@ -696,11 +997,13 @@ impl Server {
                 if !Self::extension_owned(&entry, grant) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
-                let queue_scope = Some(ExtensionQueueScope {
-                    token: grant.to_owned(),
-                    installation: installation.to_owned(),
-                    session: (*session).to_owned(),
-                });
+                let view = match control.authorize(grant, installation, operation) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
+                let operation_id = (mode == 1)
+                    .then(|| request.header("x-nxa-operation").map(str::to_owned))
+                    .flatten();
                 if let Some(run) = &steer_run
                     && !Self::extension_run_owned(&entry, run, grant, installation, session)
                 {
@@ -747,6 +1050,40 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
+                        // Profile resolution is frozen into fresh work only.
+                        // A replay returns before this closure even if the
+                        // resolver has since been withdrawn.
+                        let resolved = if let Some(resolve) = &self.profile_resolver {
+                            let Some(model) = entry.model.as_deref() else {
+                                return extension_error(
+                                    nxa_extensions::control::ControlError::Forbidden,
+                                );
+                            };
+                            let Some(resolved) = resolve(&view, profile, model).filter(|value| {
+                                value.identity().as_str() == profile
+                                    && value.model() == model
+                                    && view.models.iter().any(|allowed| allowed == model)
+                            }) else {
+                                return extension_error(
+                                    nxa_extensions::control::ControlError::Forbidden,
+                                );
+                            };
+                            Some(resolved)
+                        } else {
+                            None
+                        };
+                        let queue_scope = Some(ExtensionQueueScope {
+                            token: grant.to_owned(),
+                            installation: installation.to_owned(),
+                            session: (*session).to_owned(),
+                            profile: resolved,
+                            operation_scope: nxa_extensions::control::OperationScope {
+                                principal: view.principal.clone(),
+                                installation: installation.to_owned(),
+                                generation: view.generation,
+                            },
+                            operation_id,
+                        });
                         let safe = match mode {
                             0 => serde_json::json!({
                                 "input": input,
@@ -784,8 +1121,8 @@ impl Server {
                                         let mut admitted = control
                                             .reserve_run(submit_scoped)
                                             .map_err(extension_error)?;
-                                        // Admission is the linearization point
-                                        // against revocation and expiry.
+                                        // Charge quota before dispatch. No run
+                                        // or inbox slot exists at this point.
                                         admitted.admit().map_err(extension_error)?;
                                         reservation = Some(admitted);
                                     }
@@ -793,7 +1130,9 @@ impl Server {
                                     if let Some(gate) = &self.extension_before_dispatch {
                                         gate();
                                     }
-                                    Ok(())
+                                    // Called with the inbox locked, including
+                                    // queue and steer paths that skip launch.
+                                    scoped.recheck().map_err(extension_error)
                                 },
                                 &mut accepted_new,
                             )
@@ -838,28 +1177,12 @@ impl Server {
                 if !view.models.iter().any(|allowed| allowed == model) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
-                // Explicit restore is closed to a saved session already bound
-                // to the grant's project; missing bindings fail closed.
-                let bound = if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed())
-                {
-                    let Ok(id) = SessionId::new(*session) else {
+                let session_id = match SessionId::new(*session) {
+                    Ok(id) => id,
+                    Err(_) => {
                         return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                    };
-                    match store.saved_identity(&id) {
-                        Ok(row) => row.map(|(project, _, _)| project),
-                        Err(_) => return error_response(503, "session index is unavailable"),
                     }
-                } else {
-                    self.session_projects
-                        .lock()
-                        .expect("session projects lockable")
-                        .as_ref()
-                        .and_then(|bindings| bindings.entries.get(*session).cloned())
-                        .flatten()
                 };
-                if bound.as_deref() != Some(view.project.as_str()) {
-                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                }
                 let normalized = match nxa_extensions::control::normalized_request(
                     nxa_extensions::control::Operation::SessionRestore,
                     &[session],
@@ -888,33 +1211,65 @@ impl Server {
                         ) {
                             return extension_error(error);
                         }
-                        if let Err(error) = control.bind_session(
+                        // A replay returned before this closure. Fresh work
+                        // gates before reading saved identity metadata so a
+                        // denial cannot distinguish missing or mismatched rows.
+                        if self.lifecycle.as_ref().is_some_and(|lifecycle| {
+                            lifecycle.check(&self.handle, &session_id, true).is_err()
+                        }) {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let bound = if let Some(store) =
+                            self.session_store.as_ref().filter(|s| s.indexed())
+                        {
+                            match store.saved_identity(&session_id) {
+                                Ok(row) => row.map(|(project, _, _)| project),
+                                Err(_) => {
+                                    return error_response(503, "session index is unavailable");
+                                }
+                            }
+                        } else {
+                            self.session_projects
+                                .lock()
+                                .expect("session projects lockable")
+                                .as_ref()
+                                .and_then(|bindings| bindings.entries.get(*session).cloned())
+                                .flatten()
+                        };
+                        if bound.as_deref() != Some(view.project.as_str()) {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let lease = match control.lease_session(
                             grant,
                             installation,
                             nxa_extensions::control::Operation::SessionRestore,
                             session,
                         ) {
-                            return extension_error(error);
-                        }
+                            Ok(lease) => lease,
+                            Err(error) => return extension_error(error),
+                        };
                         match self.restore_session_owned(
                             session,
                             Some(provider),
                             Some(model),
                             Some(&view.project),
                             false,
-                            Some(grant),
+                            Some(owner(lease)),
+                            true,
                         ) {
                             Ok(_) => json_response(
                                 200,
                                 body_json(serde_json::json!({
                                     "session": session,
                                     "restored": true,
+                                    "execution": self.execution_report(),
                                 })),
                             ),
-                            Err(error) => {
-                                control.release_session(grant, session);
-                                error_response(error.status(), error.message())
-                            }
+                            Err(error) => error_response(error.status(), error.message()),
                         }
                     },
                 )
@@ -1059,12 +1414,6 @@ impl Server {
                             installation,
                             scoped.session(),
                         ) {
-                            let response = self
-                                .snapshot(&entry, run.as_str())
-                                .unwrap_or_else(|| error_response(404, "unknown run"));
-                            if response.status == 404 {
-                                return response;
-                            }
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
@@ -1075,9 +1424,6 @@ impl Server {
                         // Do not deliver data if the scope was revoked or
                         // expired or the run/session ownership changed while
                         // the snapshot was being collected.
-                        if let Err(error) = scoped.recheck() {
-                            return extension_error(error);
-                        }
                         let Some(current) = self.session(scoped.session()) else {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
@@ -1097,6 +1443,9 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
                         response
                     }
                     Err(error) => extension_error(error),
@@ -1112,10 +1461,8 @@ impl Server {
     pub(super) fn extension_owned(entry: &Session, token: &str) -> bool {
         entry
             .extension_owner
-            .lock()
-            .expect("extension owner lockable")
-            .as_deref()
-            == Some(token)
+            .as_ref()
+            .is_some_and(|owns| owns(entry.session.as_str(), Some(token)))
     }
 
     /// Whether this exact run was minted for the extension grant and session.
@@ -1154,7 +1501,7 @@ impl Server {
         let Some(operation_id) = request.header("x-nxa-operation") else {
             return error_response(400, "operation identity is required");
         };
-        match control.begin_operation_correlated(
+        let response = match control.begin_operation_correlated(
             token,
             installation,
             operation,
@@ -1165,29 +1512,48 @@ impl Server {
             Ok(nxa_extensions::control::OperationReceipt::Replay { status, body }) => {
                 Response::new(status, "application/json", body)
             }
-            Ok(nxa_extensions::control::OperationReceipt::Reserved(mut ticket)) => {
-                let response = dispatch();
-                if matches!(
-                    operation,
-                    nxa_extensions::control::Operation::RunSubmit
-                        | nxa_extensions::control::Operation::QueueAdd
-                ) && matches!(response.status, 201 | 202)
-                    && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
-                    && let Some(run) = body.get("run").and_then(Value::as_str)
-                    && let Err(error) =
-                        ticket.correlate(nxa_extensions::control::OperationCorrelation {
-                            session: None,
-                            run: Some(run.to_owned()),
-                        })
-                {
-                    return extension_error(error);
-                }
-                match ticket.finish(Some((response.status, response.body.clone()))) {
-                    Ok(()) => response,
-                    Err(_) => error_response(503, "extension operation outcome is uncertain"),
-                }
+            Ok(nxa_extensions::control::OperationReceipt::Reserved(ticket)) => {
+                self.finish_extension_receipt(ticket, operation, dispatch())
             }
             Err(error) => extension_error(error),
+        };
+        if (200..300).contains(&response.status)
+            && let Err(error) = control.check_delivery(token, installation, operation, operation_id)
+        {
+            return extension_error(error);
+        }
+        response
+    }
+
+    fn finish_extension_receipt(
+        &self,
+        mut ticket: nxa_extensions::control::ReceiptHandle,
+        operation: nxa_extensions::control::Operation,
+        response: Response,
+    ) -> Response {
+        use nxa_extensions::control::{Operation, OperationCorrelation};
+
+        if matches!(operation, Operation::RunSubmit | Operation::QueueAdd)
+            && matches!(response.status, 201 | 202)
+            && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(run) = body.get("run").and_then(Value::as_str)
+            && let Err(error) = ticket.correlate(OperationCorrelation {
+                session: None,
+                run: Some(run.to_owned()),
+            })
+        {
+            return extension_error(error);
+        }
+        #[cfg(test)]
+        if operation == Operation::RunSubmit
+            && response.status == 201
+            && let Some(gate) = &self.extension_before_submit_finish
+        {
+            gate();
+        }
+        match ticket.finish(Some((response.status, response.body.clone()))) {
+            Ok(()) => response,
+            Err(_) => error_response(503, "extension operation outcome is uncertain"),
         }
     }
 }
@@ -1252,7 +1618,9 @@ mod tests {
             None,
             false,
             false,
-            Some("grant"),
+            Some(Box::new(|_, token| {
+                token.is_none_or(|token| token == "grant")
+            })),
             false,
         ) {
             Ok(token) => token,
@@ -1421,8 +1789,8 @@ mod tests {
         let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_extension_control(Arc::clone(&control));
         let session_id = SessionId::new("receipt-session").expect("session id");
-        control
-            .bind_session(
+        let lease = control
+            .lease_session(
                 &token,
                 &installation,
                 nxa_extensions::control::Operation::SessionCreate,
@@ -1436,7 +1804,7 @@ mod tests {
             None,
             false,
             false,
-            Some(&token),
+            Some(owner(lease)),
             false,
         ) {
             Ok(session) => session,
@@ -1450,6 +1818,13 @@ mod tests {
                 token: token.clone(),
                 installation: installation.clone(),
                 session: session.clone(),
+                profile: None,
+                operation_scope: nxa_extensions::control::OperationScope {
+                    principal: "planner".into(),
+                    installation: installation.clone(),
+                    generation: 1,
+                },
+                operation_id: None,
             },
         ));
         let command = SubmitCommand::new(

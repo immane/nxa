@@ -1,0 +1,142 @@
+{
+  "v": 1,
+  "name": "supervisor",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": [
+    "TEST_OPERATOR",
+    "TEST_PROVIDER"
+  ],
+  "bindings": [
+    {
+      "role": "controller",
+      "principal": "supervisor-peer",
+      "installation": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "epoch": 41,
+      "capabilities": [
+        "session.create.v1",
+        "session.inspect.v1",
+        "session.list.v1",
+        "run.submit.v1",
+        "run.observe.v1",
+        "run.lifecycle.v1",
+        "run.snapshot.v1",
+        "run.cancel.v1",
+        "receipt.read.v1"
+      ],
+      "behavior": {
+        "scenario": "supervisor",
+        "provider": "broker",
+        "model": "m",
+        "runs": [
+          "first supervised run",
+          "second supervised run",
+          "third supervised run"
+        ],
+        "cancel_delay_ms": 1000,
+        "expect_empty_list": true
+      }
+    },
+    {
+      "role": "provider",
+      "principal": "supervisor-provider",
+      "installation": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "epoch": 42,
+      "capabilities": [
+        "provider.stream.v1"
+      ],
+      "ports": {
+        "provider": {
+          "id": "broker",
+          "model": "m"
+        }
+      },
+      "behavior": {
+        "cycle_turns": false,
+        "turns": [
+          {
+            "pending_polls": 30,
+            "chunks": [
+              {
+                "done": true,
+                "events": [
+                  {
+                    "type": "text_delta",
+                    "item_key": "answer-1",
+                    "text": "first done"
+                  },
+                  {
+                    "type": "turn_finished",
+                    "reason": "stop",
+                    "usage": {
+                      "input_tokens": 2,
+                      "output_tokens": 3,
+                      "cache_read_input_tokens": null,
+                      "cache_write_input_tokens": null,
+                      "finality": "final"
+                    },
+                    "continuation": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "pending_polls": 40,
+            "chunks": [
+              {
+                "done": true,
+                "events": [
+                  {
+                    "type": "text_delta",
+                    "item_key": "answer-2",
+                    "text": "second done"
+                  },
+                  {
+                    "type": "turn_finished",
+                    "reason": "stop",
+                    "usage": {
+                      "input_tokens": 2,
+                      "output_tokens": 3,
+                      "cache_read_input_tokens": null,
+                      "cache_write_input_tokens": null,
+                      "finality": "final"
+                    },
+                    "continuation": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "pending_polls": 64,
+            "chunks": [
+              {
+                "done": true,
+                "events": [
+                  {
+                    "type": "text_delta",
+                    "item_key": "answer-3",
+                    "text": "third done"
+                  },
+                  {
+                    "type": "turn_finished",
+                    "reason": "stop",
+                    "usage": {
+                      "input_tokens": 2,
+                      "output_tokens": 3,
+                      "cache_read_input_tokens": null,
+                      "cache_write_input_tokens": null,
+                      "finality": "final"
+                    },
+                    "continuation": null
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

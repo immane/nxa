@@ -160,7 +160,7 @@ The runtime is the sole publisher of authoritative ordering; adapters report thr
 | --- | --- |
 | `RunStarted` | Accepted run identity and effective profile summary |
 | `AssistantTextDelta` | Ordered presentation fragment for an identified turn/item |
-| `ModelRequestStarted` | Complete request is ready for provider dispatch; identifies turn/purpose, runtime input estimate, configured/discovered window, output ceiling, and count of projected tool results |
+| `ModelRequestStarted` | Request prepared for the provider worker; identifies turn/purpose, runtime input estimate, configured/discovered window, output ceiling, and count of projected tool results |
 | `ModelRequestFinished` | Provider batch protocol validation result; a valid response may still be refused, fail runtime admission, or be unsuitable as a summary |
 | `ModelResponseDiscarded` | Abandoned provider response whose partial output and candidates were not accepted; optional output-limit cause and whether a bounded recovery retry is planned |
 | `ContextReduced` | A committed reduction of the active view, with a typed method and retained/removed representation counts |
@@ -177,6 +177,10 @@ authorization. A summary request has purpose `Summary`; normal agent requests
 have purpose `Task`. The reported context window is the runtime's configured or
 discovered value, not proof of the provider's actual effective capacity. The
 estimated input is heuristic, and missing output ceilings remain unknown.
+With an optional scoped context source, the start estimate precedes the
+worker's live authorization and contribution selection. Usage calibration
+uses the projected attempt sent to the provider. A start event alone does
+not establish that dispatch occurred.
 
 `ModelRequestStarted`, `ModelRequestFinished`, and `ContextReduced` travel on the
 bounded control channel so caller-side collection can correlate usage and retain

@@ -1539,21 +1539,25 @@ mod tests {
         for settings in [
             nxa_config::ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: 0,
                 search_file_bytes: 1,
             },
             nxa_config::ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: 1,
                 search_file_bytes: 0,
             },
             nxa_config::ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: nxa_core::LIST_ENTRY_LIMIT + 1,
                 search_file_bytes: 1,
             },
             nxa_config::ToolsSettings {
                 network_access: true,
+                permission_mode: None,
                 list_entry_limit: 1,
                 search_file_bytes: nxa_core::SEARCH_FILE_BYTES + 1,
             },

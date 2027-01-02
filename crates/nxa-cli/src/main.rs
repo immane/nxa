@@ -24,6 +24,12 @@ fn usage() {
     ))]
     println!("  sessions            List, inspect or prune history (sessions --help)");
     #[cfg(unix)]
+    println!("  headless --peer-stdio  Check a private peer transport (experimental, no tools)");
+    #[cfg(unix)]
+    println!(
+        "  headless --peer-history PRINCIPAL INSTALLATION EPOCH STORE PROJECT SESSION GENERATION  Inspect one saved revision over private pipes"
+    );
+    #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
 }
 
@@ -317,11 +323,12 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     if command.is_none() {
+        #[cfg(feature = "tui")]
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             nxa_tui::cli::run_with_catalog(&["nxa tui".into()], nxa_headless::preset_models);
-        } else {
-            usage();
+            return ExitCode::SUCCESS;
         }
+        usage();
         return ExitCode::SUCCESS;
     }
     match command.as_deref().and_then(|arg| arg.to_str()) {
@@ -347,11 +354,21 @@ fn main() -> ExitCode {
                 }
             }
             if command == "tui" {
-                nxa_tui::cli::run_with_catalog(&argv, nxa_headless::preset_models);
+                #[cfg(feature = "tui")]
+                {
+                    nxa_tui::cli::run_with_catalog(&argv, nxa_headless::preset_models);
+                    ExitCode::SUCCESS
+                }
+                #[cfg(not(feature = "tui"))]
+                {
+                    let _ = argv;
+                    eprintln!("nxa tui: unavailable in this build");
+                    ExitCode::from(2)
+                }
             } else {
                 nxa_server::cli::run(&argv);
+                ExitCode::SUCCESS
             }
-            ExitCode::SUCCESS
         }
         Some("-h" | "--help") if args.next().is_none() => {
             usage();

@@ -428,9 +428,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard args.count >= 4, args[0] == "--execution",
               args[2] == "--network", args[3] == "enabled" || args[3] == "disabled" else { return false }
         if args[1] == "local" {
-            return args.count == 4 || (args.count == 5 && args[4] == "--strict-tools")
+            var index = 4
+            var strict = false
+            var permissionMode: String?
+            while index < args.count {
+                switch args[index] {
+                case "--strict-tools":
+                    guard !strict else { return false }
+                    strict = true
+                    index += 1
+                case "--permission-mode":
+                    guard permissionMode == nil, index + 1 < args.count else { return false }
+                    let value = args[index + 1]
+                    // Desktop preferences only persist choices offered by the
+                    // execution form. Native mode requires operator configuration.
+                    guard value == "strict" || value == "development" else { return false }
+                    permissionMode = value
+                    index += 2
+                default:
+                    return false
+                }
+            }
+            if strict, let permissionMode, permissionMode != "strict" { return false }
+            return true
         }
-        guard args[1] == "container", args.count == 8 || args.count == 10 || args.count == 11,
+        guard args[1] == "container", !args.contains("--permission-mode"), !args.contains("--strict-tools"),
+            args.count == 8 || args.count == 10 || args.count == 11,
             args[4] == "--gateway-image", args[6] == "--container-image",
             isImageDigest(args[5]), isImageDigest(args[7]) else { return false }
         if args.count == 8 { return true } // Previously saved desktop options.
@@ -443,6 +466,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if args.count == 10 { return args[8] == "NXA_CONTAINER_ALLOCATION=dedicated" }
         return args[8] == "NXA_CONTAINER_ALLOCATION=shared" &&
             args[10].range(of: #"^NXA_CONTAINER_MOUNTS=project-[0-9]{1,20}:(ro|rw)(,project-[0-9]{1,20}:(ro|rw))*\z"#, options: .regularExpression) != nil
+    }
+
+    private func permissionMode(in args: [String]) -> String? {
+        guard let index = args.firstIndex(of: "--permission-mode"), index + 1 < args.count else { return nil }
+        return args[index + 1]
     }
 
     private func startServer() {
@@ -485,6 +513,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     return
                 }
                 arguments += execution.prefix(8)
+                if execution[1] == "local" && execution.count == 4 {
+                    arguments += ["--permission-mode", "development"]
+                }
                 if execution.count > 8 {
                     environment.removeValue(forKey: "NXA_CONTAINER_PROJECTS")
                     environment.removeValue(forKey: "NXA_CONTAINER_MOUNTS")
@@ -854,11 +885,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                   let args = queryValue(url, "args")?.components(separatedBy: ";"), validExecution(args)
             else { return .cancel }
             // A link may also originate in rendered conversation content.
+            let mode = permissionMode(in: args)
+            let localDetail = args.contains("--strict-tools") || mode == "strict"
+                ? "Ask before edits and commands."
+                : "Automatic project access."
             let alert = makeAlert(
                 "Restart with \(args[1]) execution?",
                 "Tool network: \(args[3]). Saved sessions can be reopened. Restarting interrupts running tasks in all windows."
                     + (args.count >= 8 ? "\nGateway: \(args[5])\nWorkload: \(args[7])\n" + args.dropFirst(8).joined(separator: "\n")
-                        : "\nTools will run on this Mac. " + (args.count == 5 ? "Ask before edits and commands." : "Automatic project access."))
+                        : "\nTools will run on this Mac. " + localDetail)
                     + (args.count == 11 ? "\nShell can access all selected mounts." : "")
             )
             alert.addButton(withTitle: "Cancel")

@@ -105,7 +105,21 @@ Launch defaults use `defaults.launch` or the selected profile’s `launch`: `exe
 
 Native Windows uses the verified Local AppData checkout store instead of arbitrary `session_store` paths; `--session-store` at launch and custom `session_store` values are rejected. Standalone Windows Server history is opt-in with `--history-default --tools-root DIR` (plus `--tools real --strict-tools`), and maintenance uses `nxa sessions ... --project DIR`.
 
-Both frontends accept `--check-config` and `--print-effective-config`. Effective output is plain JSON with `runtime`, `provider`, `server`, `tools`, `launch`, and `tui` objects, without comments. This diagnostic output is the resolved operational-configuration snapshot, including the explicit tool-network CLI override, not other final startup arguments or user-config image selection. Unknown keys, duplicate keys, unsupported revisions, malformed files, and invalid values (including inactive profiles) fail explicitly. Files are limited to 65,536 bytes, enforced during bounded reads before parsing. An absent conventional system base is allowed; an explicitly configured base or overlay that cannot be read is an error.
+Both frontends accept `--check-config` and `--print-effective-config`. Effective output is plain JSON with `runtime`, `provider`, `server`, `tools`, `launch`, `tui` and `execution` objects, without comments. This diagnostic output includes the tool-network override and the resolved execution backend and local permission mode. It does not include credentials or user-config image selection. Unknown keys, duplicate keys, unsupported revisions, malformed files, and invalid values (including inactive profiles) fail explicitly. Files are limited to 65,536 bytes, enforced during bounded reads before parsing. An absent conventional system base is allowed; an explicitly configured base or overlay that cannot be read is an error.
+
+`tools.permission_mode` and `--permission-mode` accept `strict`, `development`
+or `unrestricted` for enabled local tools. Explicit settings must agree across
+the active layers and CLI; a legacy Strict requirement wins over any later
+legacy false when mixing forms. With no explicit mode, legacy resolution is
+preserved and `tools.permission_mode` stays absent. The diagnostic
+`execution` object is not a persisted setting. See the [startup matrix](08-peer-negotiation.md).
+
+Unrestricted on macOS/Linux runs native argv in the requested accessible
+directory with the launcher's environment and network, and permits file
+operations outside the project. It requires enabled tool networking and
+operator-controlled startup settings. The operator supplies isolation.
+Neither Web settings nor session restore can select it. A failed sandbox
+probe never changes the selected mode.
 
 ### TUI-only session source preferences
 

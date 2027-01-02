@@ -1,6 +1,6 @@
 # Security and Trust Boundaries
 
-Status: Draft design. Host authorization is implemented; `host_exec` currently uses the platform sandbox backend when the real-files tools mode is enabled. This is not a general untrusted-plugin boundary.
+Status: Design and implemented boundaries for the `0.7` beta. Host authorization is implemented; `host_exec` uses the platform sandbox backend in Strict/Development and the explicit native adapter only in operator-selected Unrestricted (C3 removes the configured bearer variable). This is not a general untrusted-plugin boundary.
 
 ## Trust Model
 
@@ -28,17 +28,19 @@ External development approvals offer allow once, allow the displayed directory f
 
 The loopback server includes `session_directory` in approval JSON (`null` when unavailable). `POST /sessions/{session}/runs/{run}/approve` accepts the existing `approval` and `call` identities plus optional `scope`: `once` (default) or `session-directory`. It accepts no client-selected directory; the runtime resolves the offered directory from the pending call. Stale, consumed, cancelled, or changed targets cannot create a directory grant.
 
-## Planned local tool permission modes
+## Local tool permission modes
 
-[Task 26](../tasks/26-final-core-boundary-and-freeze.md) targets `0.7.0`.
-The following interface is planned, not available in `0.6.x`. CLI, TUI, Web,
-desktop, Server and Headless share one runtime policy for enabled local tools.
+[Task 26](../tasks/26-final-core-boundary-and-freeze.md) shipped this interface in the `0.7`
+beta (`0.7.0-beta.0`). It is not available in `0.6.x`. CLI, TUI, Web, desktop,
+Server and Headless share one runtime policy for enabled local tools; the
+Windows Beta remains Strict-only and refuses explicit Development/Unrestricted
+selections as recorded in [Task 26](../tasks/26-final-core-boundary-and-freeze.md).
 
 | `--permission-mode` / `tools.permission_mode` | File access and approvals | Command execution |
 | --- | --- | --- |
 | `strict` | Project-scoped reads; approve each mutation and command | Required OS sandbox with narrow reads and project-only writes |
 | `development` | Automatic project/temp access; approve additional file scopes | Required OS sandbox with broader reads and scoped writes |
-| `unrestricted` | Any path the OS user can access, including sensitive paths; no tool approvals | Native execution in any accessible directory, full inherited environment and OS-permitted networking |
+| `unrestricted` | Any path the OS user can access, including sensitive paths; no tool approvals | Native execution in any accessible directory; inherited environment except the configured operator bearer variable (C3), and OS-permitted networking |
 
 Keep Development as the default where real tools already default to it.
 Preserve `--strict-tools` as a Strict alias and reject conflicting explicit
@@ -52,16 +54,25 @@ Strict and Development retain their existing sandbox and network policies.
 In Unrestricted, the operator supplies isolation outside NXA, for example
 with a dedicated Linux guest under v86 or VMware, or an SBX environment.
 NXA skips sandbox probes and imposes no project jail, protected-path filter,
-environment filtering or tool network restriction. Commands run as the
-launching OS user and can access that user's files and environment secrets.
-Treat the entire guest, including mounted shares, as accessible to commands.
+tool network restriction or general environment filtering. The server resolves
+the configured `--auth-token-env` variable name and removes that single variable
+from native child environments (C3); provider credentials and other inherited
+variables remain, and a deliberate same-user inspection of the parent server
+process can still read the bearer. Commands run as the launching OS user and can
+access that user's files and environment secrets. Treat the entire guest,
+including mounted shares, as accessible to commands.
 
 This mode changes local tool execution only. Server authentication, scoped
 peer grants, delegation limits, budgets, cancellation, process reaping,
 execution records and durable session consistency still apply. A scoped
 protocol cannot isolate secrets from a native command running as the same user.
+For [scoped work](../contracts/08-peer-negotiation.md#authority-across-participants),
+deny dispatch if the selected execution domain cannot enforce the caller's
+limits. In particular, sharing a guest with the operator does not protect
+control credentials in an inherited environment. Selecting Unrestricted
+does not delegate the operator's authority to a peer or child.
 
-## Planned approval and profile rules
+## Approval and profile rules
 
 For [Task 26](../tasks/26-final-core-boundary-and-freeze.md#standalone-defaults-and-extension-responsibilities),
 apply the operator's execution policy, the caller's grants, the parent
@@ -75,7 +86,9 @@ Preserve the [stdio `read_only` guarantee](../contracts/06-stdio-protocol.md):
 a profile name, prompt or tool's self-description cannot establish it.
 Resolve profile instructions, permitted model and constraints at admission.
 Switching roles affects future submissions only. A child cannot recover
-permissions its parent lacks.
+permissions its parent lacks. Pin tool registrations at admission and keep
+session approvals subject-specific. A decision provider's authorization
+cannot substitute for a revoked initiator or parent grant.
 
 Evaluate hard denials first. Automatically permitted calls proceed directly.
 Only calls still requiring approval enter one of these paths:
@@ -145,7 +158,14 @@ Isolation must fit behind executor boundaries rather than adding sandbox APIs to
 
 ### `host_exec` v1 boundary
 
-Real-files tools register `host_exec`; its mandatory backend must pass a startup probe (`sandbox-exec` on macOS, `bwrap` on Linux), otherwise calls are denied without spawning a command. It never falls back to an unsandboxed child, and other filesystem tools remain available. Calls accept a non-empty argv array and do not automatically invoke a shell. Development mode additionally accepts one existing `write_dir`; external access must receive runtime approval before the adapter accepts its canonical scope. A failed command is never automatically replayed with wider permissions. Strict approvals remain bound to exact normalized arguments. The working directory is the configured project root.
+Strict and Development register sandboxed `host_exec`; its mandatory backend must pass a probe (`sandbox-exec` on macOS, `bwrap` on Linux), otherwise calls are denied without spawning a command. It never falls back to an unsandboxed child, and other filesystem tools remain available. Calls accept a non-empty argv array and do not automatically invoke a shell. Development mode additionally accepts one existing `write_dir`; external access must receive runtime approval before the adapter accepts its canonical scope. A failed command is never automatically replayed with wider permissions. Strict approvals remain bound to exact normalized arguments. The working directory is the configured project root.
+
+Explicit Unrestricted uses a separate `host_exec` adapter accepting `argv` and
+optional `cwd`. It checks the canonical directory against the dispatch scope,
+then shares the process-group, deadline, output and cleanup machinery with
+the sandboxed executor. Scoped HTTP sessions are refused in this domain.
+Read-only Helpers receive only the project reader set. Desktop execution
+links cannot turn on native execution, including links in rendered model output.
 
 Strict mode retains selected system/toolchain reads and project-only writes. Development mode grants broad reads and project/temp writes, inherits only PATH from the host, clears other environment variables, sets HOME to a nonexistent location, and supplies TMPDIR and PYTHONDONTWRITEBYTECODE. This supports interpreters located outside standard system paths without inheriting provider credentials. Both modes enable networking by default without changing their approval rules. macOS allows outgoing connections plus selected system DNS/TLS reads; Linux online mode shares the host network namespace, exposing host/LAN/metadata services and permitting listeners according to OS policy. Offline mode retains IP network denial/private namespace behavior; it is not a universal Unix-socket or data-exfiltration boundary. Readable project data can be uploaded in online mode. No proxy variables, SSH agent, or provider credentials are automatically inherited; networking is not authenticated registry/Git support. Sandbox initialization failures still deny execution without fallback.
 

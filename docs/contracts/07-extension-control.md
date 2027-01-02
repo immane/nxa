@@ -181,15 +181,26 @@ an explicitly reconciled operation, never an ambiguous submit or approval.
 The transport-neutral prototype lives in the `nxa-extensions` crate
 (`control`, `observation` and closed `protocol` helpers). The opt-in HTTP/SSE
 adapter is isolated in `nxa-server::server::extension` and is enabled only by
-the trusted host API `Server::set_extension_control`; no CLI flag installs it.
+the trusted host API `Server::set_extension_control`. The dedicated
+[Unix runtime peer](08-peer-negotiation.md#dedicated-runtime-peer) invokes
+that API internally and blocks `/extensions/v1/` on its loopback listener.
+Only the private v2 dispatcher accepts `history.rewind.v1`. It shares the
+controller's operation ledger; the HTTP v1 route set has no rewind endpoint.
 `nxa-headless` keeps its separate v1 stdio profile and never installs this
-control plane.
-It implements a closed eight-operation matrix; each feature is advertised only
+control plane. Scoped HTTP session creation, restoration and inspection
+report the effective `execution` backend and local permission mode. These
+descriptive fields cannot select a mode or relax the grant's read-only limit.
+It implements the following operation matrix; each feature is advertised only
 when included in the grant:
 
 | Operation | Target | Additional checks | Not granted |
 | --- | --- | --- | --- |
 | `session.create` | grant project/model | binding, session quota | project override, arbitrary provider, helpers, delegation |
+| `session.list` | owned live instances | exact live grant and project | saved catalog, other sessions |
+| `session.inspect` | owned live instance | opaque identity, project, epoch and read-only constraint | history or credentials |
+| `session.history` | owned persisted run records | up to 64 sequence, run and exchange-boundary facts after a cursor | text, reasoning, tool data, other grants' records |
+| `session.close` | owned idle instance | empty queue, settled work, no competing owners, operation receipt | cancel, delete, transfer |
+| `receipt.read` | owned session and exact generation | same principal, installation, project and session; recheck on return | response body, normalized request, redispatch or reconciliation |
 | `session.restore` | saved session bound to grant project | explicit provider/model request, saved-session project binding, fresh live runtime owned by this grant, session quota | grant inheritance, live-session takeover, unbound saved sessions, history listing |
 | `run.submit` | owned live session instance | runtime `read_only:true`, run quota | queue, steer, mode override, model switch, attachments, skill, approval |
 | `queue.add` | owned live session instance | explicit `delivery:"queue"` + `submission_id`, `run.submit` also granted, run quota reserved at queue acceptance | steering, mode/model change, execution without grant, unbounded inbox |
@@ -197,6 +208,28 @@ when included in the grant:
 | `run.cancel` | owned live session instance/run | runtime identity check | rollback, fabricated terminal |
 | `run.snapshot` | owned live session instance/run | bounded runtime snapshot, post-collection recheck | event subscription, history, reasoning, other projects |
 | `run.observe` | owned live session instance/run | allowlisted projected events, contiguous per-attachment cursor, recheck before each delivery | raw text, reasoning, tool arguments, approval details, durable replay, other projects |
+| `run.lifecycle.v1` | independent projection | requires `run.observe` | independent access or callback authority |
+
+Under `/extensions/v1/sessions`, use GET on the collection or `/{s}` for
+list and inspect, GET `/{s}/history/{after}` for boundary metadata, and
+POST `/{s}/close` with `{}` and an operation ID for idle release. A closed
+target is no longer owned, including on replay. The `read_only` inspection
+field describes the caller's grant, not a restriction on the operator.
+GET `/{s}/receipts/{generation}/{operation}` returns only disposition,
+optional status or reconciliation outcome and retained opaque correlation.
+A queued `queue.add` receipt finished with `202` initially has no run; when
+its frozen queue entry later starts and mints a run, the host records that
+single run correlation against the same admitted operation scope. The scope
+binding remains usable for this host-only update after later grant
+revocation or expiry, and receipt capacity reserves the pending run slot
+until it is recorded. A different run conflicts and a non-queue receipt
+rejects the update.
+An expired tombstone carries no correlation. Only the last 32 session-bound
+expirations per scope in the live process can establish this status. After
+eviction or restart, return conflict without revealing filter membership;
+the durable filter still prevents redispatch. Authority to read an earlier
+generation requires a fresh grant on the live session; never infer a
+generation or reissue a mutation when a reply is lost.
 
 The adapter paths are `GET /extensions/v1/capabilities`, `POST
 /extensions/v1/sessions`, `POST /extensions/v1/sessions/{s}/restore`, `POST
@@ -226,13 +259,21 @@ typed-request SHA-256 digest and targets defined in section 7; duplicate JSON
 keys, repeated/ambiguous query fields and unknown fields are rejected. Session ownership
 is bound both to the grant and to the exact live Server session
 instance, so reclaiming, replacing or legacy-restoring the same session ID
-cannot inherit extension access. Replay and new dispatch both require a live
+cannot inherit extension access. Release the live session quota on close,
+reclamation, replacement or deletion. A new binding of the same ID under
+the same grant does not revive earlier handles. Retain run ownership proof
+for the grant's full run budget (at most 128 runs); refuse history pages
+containing records without proof, including pre-restore records.
+Replay and new dispatch both require a live
 owned target. A repeated key with the same request returns the retained
 response; changed input conflicts; pending or interrupted operations conflict;
 an expired key is denied as expired. Refusal cases include missing operation,
 wrong installation, absent operation, unknown/reclaimed session, wrong project,
 expired grant at `now >= expiry`, revoked token, over-quota and changed
-request. Snapshots recheck the grant before and after collection.
+request. Scoped snapshot and event reads return the same `403` for an
+unknown run and a foreign run, before any runtime lookup. This replaces
+the prototype's `404` for unowned missing runs; legacy operator routes
+are unaffected. Snapshots recheck the grant before and after collection.
 
 Section 7's per-scope receipt model is implemented in both modes: 32 entries
 and 128 KiB per `(principal, installation, generation)` scope, at most 32
@@ -244,14 +285,65 @@ the default remains memory-only. Run quota reservation and admission share the
 ledger mutex with revocation and clock expiry: a revoke before admission
 refuses dispatch, while a revoke after admission retains a bounded host-only
 inspection record of the accepted request for explicit reconciliation.
+Admission reserves quota; it does not guarantee that a run will be created.
+If the dispatch recheck refuses submission before a run or queue slot exists,
+refund the reservation and retain the refusal. If a run was already created,
+retain its correlation and creation status for host inspection even when
+revocation prevents delivery of that success to the caller.
 `ExtensionControl::inspect`, `inspect_scope`, `inspect_operation`,
 `reconcile_operation` and `retire_scope` are host APIs, not reachable over
 HTTP, and never return signatures, response bodies or secrets.
 
-**Known limits:** capabilities are projected from the adapter and only cover
-the eight operations above. Revoking does not cancel an already dispatched
-active run (queued follow-ups are withdrawn before dispatch). The HTTP
-observation route is deliberately single-reader with
+The Server uses `lease_session` for construction and publishes the lease
+only with that instance. Dropping an old lease cannot release a replacement.
+Before sending a successful mutation response (including replay), call
+`check_delivery` against the original live binding. This proof is deliberately
+process-local. A durable receipt can still prevent redispatch and support a
+separately authorized status lookup after the binding has disappeared.
+
+**Independent observation (26E).** Request discovery with
+`X-NXA-Observation: independent-v1`. Discovery omits `independent_observation`
+without this selector and reports `false` when `run.observe` is absent.
+When discovery reports
+`independent_observation:true`, a `run.observe` holder may add
+`X-NXA-Observation: independent-v1` to the existing scoped SSE GET.
+The operator uses the original full stream normally. The independent
+subscriber consumes no operator events, takes no operator stream slot and
+does not mark inbox delivery complete. The operator remains responsible for
+draining its own stream. The original scoped request without this header
+retains single-reader behavior. Reject duplicate or unknown selectors.
+
+One independent stream per owned run is buffered from admission (two
+unclaimed runs retained per session). Check ownership, generation and
+grant at attachment and before delivery. Once claimed, an independent
+stream is not replayable. A second claim or eviction returns 409. A gap
+comment or EOF without terminal requires an independently authorized
+snapshot. Each stream has the [projection bounds](#8-scoped-observation-engine-e15e17-prototype).
+The additional `run.lifecycle.v1` grant enables `model.started`,
+`model.finished`, `model.retrying`, `model.discarded` (opaque `turn` only),
+`tool.started`, `tool.finished`, `task.delivered`, `run.steered` (empty
+detail) on this stream. All eight are nonterminal; see the separate
+[independent event fixtures](../../extensions/protocol/fixtures/independent-v1.json).
+This grant does not replace `run.observe`. Never expose
+prompt text, reasoning, arguments, tool output or approval tokens.
+Terminal errors are generic; operator diagnostics stay on the operator
+stream. These additional kinds are specific to the negotiated HTTP stream,
+not the five-kind default v1 SDK parser. Clients using that parser must not
+opt into the extended stream. `task.delivered` describes an actual host
+handoff; observing it cannot enable delegation or command views.
+
+Scoped runs and dependent children recheck authority at dispatch and
+request cooperative cancellation on loss. Authority withdrawal settles as
+`refused` when no terminal has already been decided; an explicit operator
+cancellation still takes precedence. Admission and request accounting
+remain available to the operator. A model response arriving after revocation
+is refused before ingestion, even if it reports successful completion. For
+already dispatched tools retain effect evidence and withhold result text.
+Scoped delivery stops. Withdraw queued follow-ups even when the preceding
+run's refusal pauses queue dispatch.
+
+**Known limits:** The HTTP
+default observation route is deliberately single-reader with
 legacy SSE and exposes a per-attachment projected cursor, not the transport
 engine's in-memory multi-subscriber fan-out or a durable event log; durable
 records cover scoped operation receipts and generation floors, not
@@ -548,6 +640,9 @@ invalid values fail open with `storage`.
      the original response. Never publish in-memory success or fabricate a
      later replay. A durable `finished` found after reopen is host-inspectable
      metadata only; no response body is reconstructed and no operation replays.
+     A run correlation proves admission, not a provider call. A degraded
+     ledger cannot authorize a new provider dispatch; a request already
+     dispatched may have taken effect and must not be retried automatically.
   7. **Reconciliation and retirement commits:** require durable commit before
      acknowledging; on failure remain `interrupted`/degraded and return
      `storage`. `retire_scope` failure keeps the scope record and returns
@@ -600,10 +695,10 @@ reconnect engine for the proposed shared fan-out. E23 publishes the
 `Projection` allowlist and contiguous cursor through the scoped `GET
 .../runs/{r}/events` SSE route over the existing session receiver; legacy
 one-consumer SSE remains unchanged and a session still has at most one
-attached event stream. The multi-subscriber fan-out remains transport-neutral
+attached legacy event stream. The multi-subscriber fan-out remains transport-neutral
 until a shared host owns its reader.
 
-- **Projection fields and cursors:** authenticated runtime events are filtered
+- **Default projection fields and cursors:** authenticated runtime events are filtered
   to allowlisted observations only: `run.started` (request/run correlation),
   `usage.updated` (input/output/cache counters and provisional/final finality,
   preserving unknown nulls), `context.reduced` (method and count/byte bounds),
@@ -628,6 +723,13 @@ until a shared host owns its reader.
   explicit `overflow` gap without affecting a fast subscriber's contiguous
   cursors. `cancel_all` immediately clears queues and marks `cancelled` so
   cancellation remains responsive under saturation.
+  In the transport-neutral hub, a source gap, unverifiable or conflicting
+  duplicate, or projection failure before terminal closes the stream and
+  clears queued projections for all subscribers (`closed` gap; recover
+  through a newly authorized snapshot). Foreign targets and epochs are
+  rejected without invalidating the intended stream. Detaching one reader
+  drops only that reader's queue. After terminal, existing readers can
+  drain their queues; late subscriptions require snapshot recovery.
 - **Reconnect reconciliation:** a reconnect supplies an authenticated cursor,
   optional snapshot observation and bounded receipt observations. Revoked
   access is rejected before any data; wrong epoch/target is rejected; pending

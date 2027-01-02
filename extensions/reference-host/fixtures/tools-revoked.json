@@ -1,0 +1,112 @@
+{
+  "v": 1,
+  "name": "tools-revoked",
+  "provider": "broker",
+  "model": "m",
+  "forbid_env": ["TEST_OPERATOR", "TEST_PROVIDER"],
+  "bindings": [
+    {
+      "role": "provider",
+      "principal": "revoked-tools-provider",
+      "installation": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "epoch": 51,
+      "capabilities": ["provider.stream.v1"],
+      "ports": {"provider": {"id": "broker", "model": "m"}},
+      "behavior": {
+        "expect_enabled_tools_exact": ["peer_read"],
+        "turns": [
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {
+                  "type": "tool_call_ready", "item_key": "first", "provider_ref": "ref-first",
+                  "tool_name": "peer_read", "arguments_json": "{\"value\":\"first\"}"
+                },
+                {
+                  "type": "turn_finished", "reason": "tool_calls",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          },
+          {
+            "pending_polls": 32,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {
+                  "type": "tool_call_ready", "item_key": "second", "provider_ref": "ref-second",
+                  "tool_name": "peer_read", "arguments_json": "{\"value\":\"second\"}"
+                },
+                {
+                  "type": "turn_finished", "reason": "tool_calls",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          },
+          {
+            "pending_polls": 0,
+            "chunks": [{
+              "done": true,
+              "events": [
+                {"type": "text_delta", "item_key": "answer", "text": "revoked tool checked"},
+                {
+                  "type": "turn_finished", "reason": "stop",
+                  "usage": {
+                    "input_tokens": 2, "output_tokens": 3,
+                    "cache_read_input_tokens": null, "cache_write_input_tokens": null,
+                    "finality": "final"
+                  },
+                  "continuation": null
+                }
+              ]
+            }]
+          }
+        ]
+      }
+    },
+    {
+      "role": "approval",
+      "principal": "revoked-tools-approval",
+      "installation": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "epoch": 52,
+      "capabilities": ["approval.decision.v1"],
+      "behavior": {
+        "expect_tool": "peer_read",
+        "decisions": [{"decision": "allow", "reason": "approved first call"}, {"decision": "allow", "reason": "approved second call"}]
+      }
+    },
+    {
+      "role": "tools",
+      "principal": "revoked-tools-peer",
+      "installation": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",
+      "epoch": 53,
+      "capabilities": ["tool.invoke.v1"],
+      "ports": {"tools": {"backend": "revoked-tools-backend", "entries": [{
+        "id": "peer_read",
+        "description": "Read through the revoked tool fixture host",
+        "input_schema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"], "additionalProperties": false},
+        "access": "read",
+        "capability": "tool.invoke.v1"
+      }]}},
+      "behavior": {
+        "tool_outcomes": {
+          "peer_read": {"status": "succeeded", "effect": "known_applied", "content": "reference read result", "truncated": false, "pending_polls": 0}
+        }
+      }
+    }
+  ]
+}

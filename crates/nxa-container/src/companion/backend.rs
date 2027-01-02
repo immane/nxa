@@ -158,6 +158,7 @@ fn dispatch(
             }
             let settings = ToolsSettings {
                 network_access: network,
+                permission_mode: None,
                 list_entry_limit,
                 search_file_bytes,
             };

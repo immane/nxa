@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use nxa_bootstrap::{LaunchRequest, load_configuration, session::select_provider};
+use nxa_bootstrap::{LaunchRequest, ServerToolsMode, load_configuration, session::select_provider};
 use nxa_config::SettingsProfile;
 use nxa_core::{
     CommandReply, EventPayload, M0_REVISION, MAX_CONVERSATION_BYTES, RequestId, RunFinished,
@@ -99,6 +99,7 @@ fn operation(message: &str) -> HeadlessError {
 }
 
 async fn run_live(submit: SubmitCommand) -> Result<String, HeadlessError> {
+    eprintln!("nxa: execution backend=none (no tools)");
     let loaded = load_configuration(&LaunchRequest {
         config: None,
         base_config: None,
@@ -106,8 +107,9 @@ async fn run_live(submit: SubmitCommand) -> Result<String, HeadlessError> {
         network_access: None,
         windows_beta: false,
         port: None,
-        tools: None,
+        tools: Some(ServerToolsMode::Disabled),
         strict_tools: false,
+        permission_mode: None,
         tools_root: None,
         execution: None,
         gateway_image: None,

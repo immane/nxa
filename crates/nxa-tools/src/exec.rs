@@ -14,6 +14,7 @@ use nxa_core::{
     RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
+pub(crate) mod native;
 pub(crate) mod session;
 #[cfg(all(
     any(test, feature = "session-tasks-internal"),
@@ -299,6 +300,15 @@ impl SandboxedExecutor {
         })?;
         let args: serde_json::Value =
             serde_json::from_str(call.args().as_str()).map_err(|_| Failure::Invalid)?;
+        let (strings, write_dir) = self.parse_exec_args(&args, context)?;
+        self.run_argv(&strings, write_dir.as_deref(), None, context, None)
+    }
+
+    fn parse_exec_args<'a>(
+        &self,
+        args: &'a serde_json::Value,
+        context: &ToolContext,
+    ) -> Result<(Vec<&'a str>, Option<PathBuf>), Failure> {
         if !args.as_object().is_some_and(|object| {
             object.contains_key("argv")
                 && object
@@ -320,7 +330,6 @@ impl SandboxedExecutor {
                 .ok_or(Failure::Invalid)?;
             strings.push(value);
         }
-
         let write_dir = if let Some(value) = args.get("write_dir") {
             let policy = self.development.as_ref().ok_or(Failure::Invalid)?;
             let path = policy
@@ -340,7 +349,43 @@ impl SandboxedExecutor {
             }
             None
         };
-        self.run_argv(&strings, write_dir.as_deref(), None, context, None)
+        Ok((strings, write_dir))
+    }
+
+    /// Prepare a foreground development command for the shared supervisor used
+    /// by session-owned command tools. Validation and sandbox construction
+    /// remain identical to `run_argv`.
+    #[cfg(all(
+        any(test, feature = "session-tasks-internal"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn foreground_command(
+        &self,
+        args: &serde_json::Value,
+        context: &ToolContext,
+    ) -> Result<PreparedCommand, Failure> {
+        if let Backend::Unavailable(reason) = self.backend {
+            return Err(Failure::Unavailable(reason));
+        }
+        context.check_active().map_err(|_| {
+            if context.is_cancelled() {
+                Failure::Cancelled
+            } else {
+                Failure::TimedOut
+            }
+        })?;
+        let (strings, write_dir) = self.parse_exec_args(args, context)?;
+        self.check_grant(false)?;
+        self.probe().map_err(Failure::Unavailable)?;
+        check_active(context)?;
+        let mut prepared =
+            self.prepare_command(&strings, write_dir.as_deref(), CommandMode::Exec)?;
+        prepared
+            .command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(prepared)
     }
 
     fn check_grant(&self, plugin: bool) -> Result<(), Failure> {
@@ -414,7 +459,7 @@ impl SandboxedExecutor {
         self.probe().map_err(Failure::Unavailable)?;
         check_active(context)?;
         let PreparedCommand {
-            mut command,
+            command,
             #[cfg(target_os = "macos")]
             _scratch,
         } = self.prepare_command(
@@ -426,6 +471,15 @@ impl SandboxedExecutor {
                 CommandMode::Exec
             },
         )?;
+        Self::run_prepared(command, input, context, grant)
+    }
+
+    fn run_prepared(
+        mut command: Command,
+        input: Option<&[u8]>,
+        context: &ToolContext,
+        grant: Option<&PluginGrant>,
+    ) -> Result<(String, bool), Failure> {
         command
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -612,7 +666,11 @@ impl SandboxedExecutor {
             truncated = true;
         }
         if truncated {
-            text.push_str("\n[output truncated]");
+            const MARKER: &str = "\n[output truncated]";
+            if let Some(limit) = context.output_budget_bytes().checked_sub(MARKER.len()) {
+                text.truncate(text.floor_char_boundary(limit));
+                text.push_str(MARKER);
+            }
         }
         if status.success() {
             Ok((text, truncated))
@@ -884,6 +942,17 @@ impl CapturedOutput {
             eof: false,
         }
     }
+
+    #[cfg(all(
+        any(test, feature = "session-tasks-internal"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn append(&mut self, data: &[u8]) {
+        let remaining = self.limit.saturating_sub(self.bytes.len());
+        let retain = remaining.min(data.len());
+        self.bytes.extend_from_slice(&data[..retain]);
+        self.truncated |= retain < data.len();
+    }
 }
 
 #[cfg(unix)]
@@ -1101,6 +1170,11 @@ enum Failure {
     Permission,
     Unavailable(SandboxFailure),
     Invalid,
+    #[cfg(all(
+        any(test, feature = "session-tasks-internal"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    Inactive,
     Spawn,
     #[cfg(target_os = "macos")]
     Scratch,
@@ -1232,6 +1306,17 @@ impl SandboxedExecutor {
                 EffectState::NotStarted,
                 Evidence::HostObserved,
                 "argv is invalid".to_owned(),
+                false,
+            ),
+            #[cfg(all(
+                any(test, feature = "session-tasks-internal"),
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            Err(Failure::Inactive) => (
+                ExecutionStatus::Denied,
+                EffectState::NotStarted,
+                Evidence::HostObserved,
+                "inactive task scope".to_owned(),
                 false,
             ),
             Err(Failure::Unavailable(reason)) => (

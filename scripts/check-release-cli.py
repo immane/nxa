@@ -9,7 +9,9 @@ import subprocess
 import tempfile
 
 
-def check(executable):
+def check(executable, variant="full"):
+    if variant not in ("minimal", "server-web-tui", "full"):
+        raise ValueError(f"unsupported release variant: {variant}")
     # Dispatch can reject a fixture flag even if its implementation was linked.
     binary = executable.read_bytes()
     for marker in (b"demo script", b"scripted tools", b"scripted provider unavailable",
@@ -63,13 +65,20 @@ def check(executable):
         frames = run("headless", "--stdio", input_text=json.dumps(hello) + "\n").splitlines()
         if not frames or json.loads(frames[0]).get("kind") != "ready":
             raise ValueError("interactive Headless did not report readiness")
-        run("tui", "--backend", "in-process", "--check-config", code=2)
-        if "this executable's Headless subcommand" not in run("tui", "--help"):
-            raise ValueError("TUI does not advertise its paired stdio Headless")
-    print("Packaged CLI, Server config, live one-shot, stdio Headless and TUI dispatch passed.")
+        if variant == "minimal":
+            missing = invoke("tui")
+            if missing.returncode != 2 or "nxa tui: unavailable in this build" not in missing.stderr:
+                raise ValueError("minimal build did not reject the disabled TUI explicitly")
+        else:
+            run("tui", "--backend", "in-process", "--check-config", code=2)
+            if "this executable's Headless subcommand" not in run("tui", "--help"):
+                raise ValueError("TUI does not advertise its paired stdio Headless")
+    print(f"Packaged {variant} CLI, Server config, live one-shot, stdio Headless and TUI dispatch passed.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    check(parser.parse_args().executable.absolute())
+    parser.add_argument("--variant", choices=("minimal", "server-web-tui", "full"), default="full")
+    args = parser.parse_args()
+    check(args.executable.absolute(), args.variant)

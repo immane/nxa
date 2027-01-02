@@ -127,10 +127,16 @@ through `diagnostics.status`.
    only after configuration, the history store (if any) and the runtime
    executor are ready to accept a command. `limits` reports
    `max_frame_bytes`, `max_pending_requests` and `max_sessions`. `workspace`
-   reports the canonical `--tools-root` the child jails tools to, or `null`
+   reports the canonical `--tools-root` used as the working directory, or `null`
    when the child runs without a real workspace, so the client shows the same
    project. Older children omit `workspace`; the client then keeps its local
    header and does not attempt the identity-preserving restore below.
+   With `execution-report-v1`, `ready` also includes a top-level `execution`
+   object with exactly `backend` and `permission_mode`. Local tools report
+   `local` and `strict`, `development` or `unrestricted`. Container tools
+   report `container` and null; disabled tools report `none` and null while
+   retaining legacy `workspace.execution:"local"` and a null root. A missing
+   capability means unknown. A report is not permission to enable tools.
 3. If no compatible revision exists, the child writes
    `{"v":1,"kind":"protocol-error","code":"unsupported-version","supported":{"min":1,"max":1}}`
    and exits `3`. If startup fails (invalid configuration, locked history),
@@ -141,7 +147,7 @@ through `diagnostics.status`.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `submit-read-only`, `helpers`,
 `helpers-late-model-v1`, `skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
-`snapshot`, `config`, `diagnostics`, `history` (only after opening a
+`snapshot`, `config`, `diagnostics`, `execution-report-v1`, `history` (only after opening a
 store with `--history` or `--history-default`), `steer-v1`, and `task-views-v1`
 (only for `session-tasks-internal` builds on macOS/Linux).
 The client must not send an

@@ -5,6 +5,7 @@
 use std::path::{Component, Path};
 use std::sync::Arc;
 
+use crate::fs::UnrestrictedFilePolicy;
 use crate::{
     MutationOwnership, SandboxedExecutor, ScopedLister, ScopedPatcher, ScopedReader,
     ScopedSearcher, ScopedWriter,
@@ -80,7 +81,7 @@ pub fn project_read_tools(
     Ok(operations
         .into_iter()
         .map(|operation| {
-            let (spec, _) = operation.describe();
+            let (spec, _) = operation.describe(false);
             ToolRegistration::read(Arc::new(ProjectRead {
                 policy: policy.clone(),
                 operation,
@@ -163,6 +164,39 @@ pub fn development_file_tools_with_settings(
     development_files(root, settings, None)
 }
 
+/// Constructs explicit Unrestricted file tools for an operator-selected root.
+/// This constructor skips project/temp and protected-path checks and must not
+/// be selected from a profile, peer, prompt or fallback path.
+pub fn unrestricted_file_tools(root: &Path) -> Result<Vec<ToolRegistration>, AgentError> {
+    unrestricted_file_tools_with_settings(root, &ToolsSettings::default())
+}
+
+/// Constructs explicit Unrestricted file tools with validated operational
+/// limits. OS permissions remain authoritative for every resolved path.
+pub fn unrestricted_file_tools_with_settings(
+    root: &Path,
+    settings: &ToolsSettings,
+) -> Result<Vec<ToolRegistration>, AgentError> {
+    unrestricted_file_tools_with_ownership(root, settings, None)
+}
+
+/// Constructs explicit Unrestricted file tools sharing a mutation table.
+pub fn unrestricted_file_tools_with_ownership(
+    root: &Path,
+    settings: &ToolsSettings,
+    ownership: Option<MutationOwnership>,
+) -> Result<Vec<ToolRegistration>, AgentError> {
+    let policy = UnrestrictedFilePolicy::new(root).map_err(|_| {
+        AgentError::new(
+            nxa_core::ErrorCategory::InvalidInput,
+            "unrestricted root is invalid",
+            nxa_core::RetryGuidance::DoNotRetry,
+        )
+        .expect("static permission error")
+    })?;
+    file_tools(FileBoundary::Unrestricted(policy), settings, ownership)
+}
+
 fn development_files(
     root: &Path,
     settings: &ToolsSettings,
@@ -176,31 +210,62 @@ fn development_files(
         )
         .expect("static permission error")
     })?;
+    file_tools(FileBoundary::Development(policy), settings, ownership)
+}
+
+#[derive(Clone)]
+enum FileBoundary {
+    Development(DirectoryPolicy),
+    Unrestricted(UnrestrictedFilePolicy),
+}
+
+impl FileBoundary {
+    fn resolve(&self, raw: &str) -> Result<std::path::PathBuf, &'static str> {
+        match self {
+            Self::Development(policy) => policy.resolve(raw),
+            Self::Unrestricted(policy) => policy.resolve(raw),
+        }
+    }
+
+    fn is_protected(&self, target: &Path) -> bool {
+        match self {
+            Self::Development(policy) => policy.is_protected(target),
+            Self::Unrestricted(_) => false,
+        }
+    }
+
+    fn is_unrestricted(&self) -> bool {
+        matches!(self, Self::Unrestricted(_))
+    }
+}
+
+fn file_tools(
+    boundary: FileBoundary,
+    settings: &ToolsSettings,
+    ownership: Option<MutationOwnership>,
+) -> Result<Vec<ToolRegistration>, AgentError> {
     // The trusted dispatcher checks the exact resolved path before forwarding
     // to these preconstructed concrete operations. Their descriptor-bound
-    // root is `/` so the operation can cover project and temporary scopes;
-    // symlinks are still rejected during the descriptor walk.
+    // root is `/` so scoped operations can cover external paths; symlinks are
+    // still rejected during the descriptor walk. Only the explicit
+    // Unrestricted constructor omits the protected-path filter.
+    let list = ScopedLister::with_root(Path::new("/"))?.with_settings(settings)?;
+    let list = match &boundary {
+        FileBoundary::Development(policy) => list.with_protected_paths(policy.clone()),
+        FileBoundary::Unrestricted(_) => list,
+    };
+    let search = ScopedSearcher::with_root(Path::new("/"))?.with_settings(settings)?;
+    let search = match &boundary {
+        FileBoundary::Development(policy) => search.with_protected_paths(policy.clone()),
+        FileBoundary::Unrestricted(_) => search,
+    };
     let operations: [(ToolAccess, DevelopmentOperation); LOCAL_TOOL_COUNT - 1] = [
         (
             ToolAccess::Read,
             DevelopmentOperation::Read(ScopedReader::with_root(Path::new("/"))?),
         ),
-        (
-            ToolAccess::Read,
-            DevelopmentOperation::List(
-                ScopedLister::with_root(Path::new("/"))?
-                    .with_settings(settings)?
-                    .with_protected_paths(policy.clone()),
-            ),
-        ),
-        (
-            ToolAccess::Read,
-            DevelopmentOperation::Search(
-                ScopedSearcher::with_root(Path::new("/"))?
-                    .with_settings(settings)?
-                    .with_protected_paths(policy.clone()),
-            ),
-        ),
+        (ToolAccess::Read, DevelopmentOperation::List(list)),
+        (ToolAccess::Read, DevelopmentOperation::Search(search)),
         (
             ToolAccess::Mutation,
             DevelopmentOperation::Write(
@@ -214,18 +279,19 @@ fn development_files(
             ),
         ),
     ];
+    let unrestricted = boundary.is_unrestricted();
     operations
         .into_iter()
         .map(|(access, operation)| {
-            let (original, description) = operation.describe();
+            let (original, description) = operation.describe(unrestricted);
             let spec = ToolSpec::new(
                 original.id().clone(),
                 description,
                 original.input_schema_json(),
             )?;
             Ok(ToolRegistration::classified(
-                Arc::new(DevelopmentFile {
-                    policy: policy.clone(),
+                Arc::new(FileTool {
+                    boundary: boundary.clone(),
                     operation,
                     spec,
                 }) as Arc<dyn ToolPort + Send + Sync>,
@@ -235,8 +301,8 @@ fn development_files(
         .collect()
 }
 
-struct DevelopmentFile {
-    policy: DirectoryPolicy,
+struct FileTool {
+    boundary: FileBoundary,
     operation: DevelopmentOperation,
     spec: ToolSpec,
 }
@@ -250,27 +316,47 @@ enum DevelopmentOperation {
 }
 
 impl DevelopmentOperation {
-    fn describe(&self) -> (ToolSpec, &'static str) {
+    fn describe(&self, unrestricted: bool) -> (ToolSpec, &'static str) {
         match self {
             Self::Read(port) => (
                 port.describe(),
-                "Read a bounded UTF-8 byte page from a runtime-authorized file. Defaults: offset=0, limit=8192; both must be integers, limit is 4..16384. Follow next_offset on truncation. Offsets are zero-based bytes, not lines. Protected credential paths are unavailable.",
+                if unrestricted {
+                    "Read a bounded UTF-8 byte page from a runtime-authorized file. Defaults: offset=0, limit=8192; both must be integers, limit is 4..16384. Follow next_offset on truncation. Offsets are zero-based bytes, not lines."
+                } else {
+                    "Read a bounded UTF-8 byte page from a runtime-authorized file. Defaults: offset=0, limit=8192; both must be integers, limit is 4..16384. Follow next_offset on truncation. Offsets are zero-based bytes, not lines. Protected credential paths are unavailable."
+                },
             ),
             Self::List(port) => (
                 port.describe(),
-                "List direct children of a runtime-authorized directory. Protected credential paths are omitted.",
+                if unrestricted {
+                    "List direct children of a runtime-authorized directory."
+                } else {
+                    "List direct children of a runtime-authorized directory. Protected credential paths are omitted."
+                },
             ),
             Self::Search(port) => (
                 port.describe(),
-                "Search UTF-8 text in a runtime-authorized directory tree or single file. Protected credential paths are omitted.",
+                if unrestricted {
+                    "Search UTF-8 text in a runtime-authorized directory tree or single file."
+                } else {
+                    "Search UTF-8 text in a runtime-authorized directory tree or single file. Protected credential paths are omitted."
+                },
             ),
             Self::Write(port) => (
                 port.describe(),
-                "Write a runtime-authorized file path, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Protected credential paths are unavailable. Large files: use smaller host_patch edits; the JSON argument budget defaults to 512 KiB per call.",
+                if unrestricted {
+                    "Write a runtime-authorized file path, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Large files: use smaller host_patch edits; the JSON argument budget defaults to 512 KiB per call."
+                } else {
+                    "Write a runtime-authorized file path, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Protected credential paths are unavailable. Large files: use smaller host_patch edits; the JSON argument budget defaults to 512 KiB per call."
+                },
             ),
             Self::Patch(port) => (
                 port.describe(),
-                "Replace one unique exact text occurrence in an existing runtime-authorized UTF-8 file. Protected credential paths are unavailable.",
+                if unrestricted {
+                    "Replace one unique exact text occurrence in an existing runtime-authorized UTF-8 file."
+                } else {
+                    "Replace one unique exact text occurrence in an existing runtime-authorized UTF-8 file. Protected credential paths are unavailable."
+                },
             ),
         }
     }
@@ -321,7 +407,7 @@ fn denied() -> ToolOutcome {
     .expect("static denial")
 }
 
-impl ToolPort for DevelopmentFile {
+impl ToolPort for FileTool {
     fn describe(&self) -> ToolSpec {
         self.spec.clone()
     }
@@ -354,7 +440,7 @@ impl ToolPort for DevelopmentFile {
             let args: serde_json::Value =
                 serde_json::from_str(call.args().as_str()).map_err(|_| ())?;
             let target = self
-                .policy
+                .boundary
                 .resolve(
                     args.get("path")
                         .and_then(serde_json::Value::as_str)
@@ -364,7 +450,7 @@ impl ToolPort for DevelopmentFile {
             if !nxa_permissions::file_scope_matches(context.scope().as_str(), &target) {
                 return Err(());
             }
-            if self.policy.is_protected(&target) {
+            if self.boundary.is_protected(&target) {
                 return Err(());
             }
             Ok(self.operation.execute(&target, &args, context, &mut claim))
@@ -982,5 +1068,183 @@ mod tests {
         assert_eq!(result.status(), ExecutionStatus::Failed);
         assert_eq!(result.effect(), EffectState::Unknown);
         assert_eq!(std::fs::read_to_string(root.join("empty.txt")).unwrap(), "");
+    }
+
+    #[test]
+    fn unrestricted_constructor_allows_sensitive_and_absolute_paths_by_exact_scope() {
+        let base =
+            std::env::temp_dir().join(format!("nxa-unrestricted-files-{}", std::process::id()));
+        let root = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base);
+        let root = root.canonicalize().unwrap();
+        let outside = outside.canonicalize().unwrap();
+        std::fs::write(root.join(".env"), "root-secret").unwrap();
+        let outside_file = outside.join("outside.txt");
+        std::fs::write(&outside_file, "outside-secret").unwrap();
+
+        let resolver = UnrestrictedFilePolicy::new(&root).unwrap();
+        let tools = unrestricted_file_tools(&root).unwrap();
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| (tool.port().describe().id().name().to_owned(), tool.access()))
+                .collect::<Vec<_>>(),
+            [
+                ("host_read".to_owned(), ToolAccess::Read),
+                ("host_list".to_owned(), ToolAccess::Read),
+                ("host_search".to_owned(), ToolAccess::Read),
+                ("host_write".to_owned(), ToolAccess::Mutation),
+                ("host_patch".to_owned(), ToolAccess::Mutation),
+            ]
+        );
+        assert!(
+            !tools
+                .iter()
+                .find(|tool| tool.port().describe().id().name() == "host_read")
+                .unwrap()
+                .port()
+                .describe()
+                .description()
+                .contains("Protected credential")
+        );
+
+        let invoke =
+            |tools: &[ToolRegistration], tool: &str, args: serde_json::Value, scope: String| {
+                let call = ToolCall::new(
+                    RunId::new("run-unrestricted").unwrap(),
+                    TurnId::new("turn-unrestricted").unwrap(),
+                    CallId::new(format!("call-{tool}")).unwrap(),
+                    ToolId::new(tool, M0_REVISION).unwrap(),
+                    NormalizedArgs::new(args.to_string()).unwrap(),
+                );
+                let context = ToolContext::new(
+                    4096,
+                    Duration::ZERO,
+                    false,
+                    ApprovedScope::new(scope).unwrap(),
+                )
+                .unwrap();
+                tools
+                    .iter()
+                    .find(|registration| registration.port().describe().id().name() == tool)
+                    .unwrap()
+                    .port()
+                    .execute(&call, &context)
+            };
+
+        let env_path = root.join(".env");
+        let env_scope = resolver.scope(".env").unwrap();
+        assert_eq!(env_scope, nxa_permissions::file_scope(&env_path).unwrap());
+        let read = invoke(
+            &tools,
+            "host_read",
+            serde_json::json!({"path":".env"}),
+            env_scope.clone(),
+        );
+        assert_eq!(
+            read.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            read.content()
+        );
+        assert_eq!(read.content(), "root-secret");
+        let absolute_read = invoke(
+            &tools,
+            "host_read",
+            serde_json::json!({"path": env_path.to_str().unwrap()}),
+            env_scope.clone(),
+        );
+        assert_eq!(
+            absolute_read.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            absolute_read.content()
+        );
+        assert_eq!(absolute_read.content(), "root-secret");
+        let wrong = invoke(
+            &tools,
+            "host_read",
+            serde_json::json!({"path":".env"}),
+            format!("path:{}", root.join("elsewhere").display()),
+        );
+        assert_eq!(wrong.status(), ExecutionStatus::Denied);
+
+        let root_scope = resolver.scope(".").unwrap();
+        let listed = invoke(
+            &tools,
+            "host_list",
+            serde_json::json!({"path":"."}),
+            root_scope.clone(),
+        );
+        assert_eq!(listed.status(), ExecutionStatus::Succeeded);
+        assert!(listed.content().contains(".env"));
+        let searched = invoke(
+            &tools,
+            "host_search",
+            serde_json::json!({"path":".", "query":"root-secret"}),
+            root_scope,
+        );
+        assert_eq!(searched.status(), ExecutionStatus::Succeeded);
+        assert!(searched.content().contains(".env:1:root-secret"));
+
+        let outside_scope = resolver.scope(outside_file.to_str().unwrap()).unwrap();
+        let outside_read = invoke(
+            &tools,
+            "host_read",
+            serde_json::json!({"path": outside_file.to_str().unwrap()}),
+            outside_scope,
+        );
+        assert_eq!(outside_read.status(), ExecutionStatus::Succeeded);
+        assert_eq!(outside_read.content(), "outside-secret");
+
+        let new_file = outside.join("created.txt");
+        let new_scope = resolver.scope(new_file.to_str().unwrap()).unwrap();
+        let written = invoke(
+            &tools,
+            "host_write",
+            serde_json::json!({"path": new_file.to_str().unwrap(), "content":"created"}),
+            new_scope,
+        );
+        assert_eq!(
+            written.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            written.content()
+        );
+        assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "created");
+
+        let patched = invoke(
+            &tools,
+            "host_patch",
+            serde_json::json!({
+                "path":".env", "old_text":"root-secret", "new_text":"updated"
+            }),
+            env_scope.clone(),
+        );
+        assert_eq!(
+            patched.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            patched.content()
+        );
+        assert_eq!(std::fs::read_to_string(&env_path).unwrap(), "updated");
+
+        let development = development_file_tools(&root).unwrap();
+        let still_protected = invoke(
+            &development,
+            "host_read",
+            serde_json::json!({"path":".env"}),
+            env_scope,
+        );
+        assert_eq!(still_protected.status(), ExecutionStatus::Denied);
     }
 }

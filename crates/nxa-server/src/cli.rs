@@ -45,7 +45,7 @@ const MAX_CONNECTIONS: usize = 64;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools none|real] [--tools-root PATH] [--strict-tools] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
+        "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools none|real] [--tools-root PATH] [--strict-tools] [--permission-mode strict|development|unrestricted] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
     );
     eprintln!("  Serves the loopback API on 127.0.0.1:N (default {DEFAULT_PORT}).");
     eprintln!("  --config overrides NXA_CONFIG and the platform config path.");
@@ -54,6 +54,10 @@ fn usage() -> ! {
     );
     eprintln!(
         "  --check-config validates all selected config; --print-effective-config prints resolved operational settings."
+    );
+    #[cfg(unix)]
+    eprintln!(
+        "  --peer-runtime JSON must be first; dedicated trusted peer bindings require an authenticated local server."
     );
     #[cfg(unix)]
     eprintln!(
@@ -69,11 +73,11 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  real tools default to development mode; --strict-tools requires approval for writes/exec. The default --tools none disables workspace tools."
+        "  real tools default to development mode; --strict-tools requires approval for writes/exec; --permission-mode selects strict, development, or explicit unrestricted local execution. The default --tools none disables workspace tools."
     );
     #[cfg(not(unix))]
     eprintln!(
-        "  Windows: --tools real --strict-tools enables project-local read/list only. Development, container, and --session-store are unavailable."
+        "  Windows: --tools real --strict-tools enables project-local read/list only. Only strict --permission-mode is available; Development, container, and --session-store are unavailable."
     );
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     eprintln!(
@@ -144,6 +148,7 @@ enum CliAction {
         tools: Option<nxa_config::ServerToolsMode>,
         tools_root: Option<String>,
         strict_tools: bool,
+        permission_mode: Option<nxa_config::PermissionMode>,
         execution: Option<ExecutionMode>,
         gateway_image: Option<String>,
         workload_image: Option<String>,
@@ -170,6 +175,7 @@ fn parse_args(argv: &[String]) -> CliAction {
     let mut tools = None;
     let mut tools_root: Option<String> = None;
     let mut strict_tools = false;
+    let mut permission_mode = None;
     let mut execution = None;
     let mut gateway_image = None;
     let mut workload_image = None;
@@ -186,6 +192,18 @@ fn parse_args(argv: &[String]) -> CliAction {
         match arg.as_str() {
             "--help" | "-h" => return CliAction::Usage,
             "--strict-tools" => strict_tools = true,
+            "--permission-mode" => {
+                if permission_mode.is_some() {
+                    return CliAction::Usage;
+                }
+                permission_mode = match args
+                    .next()
+                    .and_then(|value| nxa_config::PermissionMode::parse(value.as_str()))
+                {
+                    Some(mode) => Some(mode),
+                    None => return CliAction::Usage,
+                };
+            }
             "--windows-beta" => {
                 if windows_beta
                     || !cfg!(all(
@@ -325,6 +343,7 @@ fn parse_args(argv: &[String]) -> CliAction {
         tools,
         tools_root,
         strict_tools,
+        permission_mode,
         execution,
         gateway_image,
         workload_image,
@@ -339,17 +358,33 @@ fn parse_args(argv: &[String]) -> CliAction {
     }
 }
 
-fn print_config_check(
-    settings: &nxa_config::EffectiveSettings,
-    check_config: bool,
-    print_effective_config: bool,
-) {
+fn print_config_check(launch: &ResolvedLaunch, check_config: bool, print_effective_config: bool) {
     if check_config {
         println!("Configuration is valid.");
         std::process::exit(0);
     }
     if print_effective_config {
-        println!("{}", nxa_config::settings_json(settings));
+        let backend = if !launch.tools_real {
+            "none"
+        } else if launch.execution == ExecutionMode::Container {
+            "container"
+        } else {
+            "local"
+        };
+        let mode = (backend == "local").then(|| {
+            launch
+                .settings
+                .permission_mode()
+                .unwrap_or(if launch.strict_tools {
+                    nxa_config::PermissionMode::Strict
+                } else {
+                    nxa_config::PermissionMode::Development
+                })
+        });
+        println!(
+            "{}",
+            nxa_config::settings_json_with_execution(&launch.settings, backend, mode)
+        );
         std::process::exit(0);
     }
 }
@@ -399,6 +434,10 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
             2
         }
         BootstrapError::InvalidLaunchSelection => usage(),
+        BootstrapError::PermissionMode(reason) => {
+            eprintln!("nxa-server: {reason}");
+            2
+        }
         BootstrapError::WindowsRealToolsRequireStrict => {
             eprintln!(
                 "nxa-server: Windows real tools require --tools real --strict-tools (read/list only)"
@@ -439,6 +478,19 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
 ///
 /// `argv` includes the command name at index zero.
 pub fn run(argv: &[String]) {
+    #[cfg(unix)]
+    let peer_spec = if argv.get(1).is_some_and(|arg| arg == "--peer-runtime") {
+        Some(argv.get(2).unwrap_or_else(|| usage()))
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let argv = if peer_spec.is_some() {
+        // parse_args skips argv[0]; keep the peer specification out of config.
+        &argv[2..]
+    } else {
+        argv
+    };
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -479,6 +531,7 @@ pub fn run(argv: &[String]) {
         tools,
         tools_root,
         strict_tools,
+        permission_mode,
         execution,
         gateway_image,
         workload_image,
@@ -499,6 +552,7 @@ pub fn run(argv: &[String]) {
             tools,
             tools_root,
             strict_tools,
+            permission_mode,
             execution,
             gateway_image,
             workload_image,
@@ -518,6 +572,7 @@ pub fn run(argv: &[String]) {
             tools,
             tools_root,
             strict_tools,
+            permission_mode,
             execution,
             gateway_image,
             workload_image,
@@ -547,6 +602,7 @@ pub fn run(argv: &[String]) {
         port,
         tools,
         strict_tools,
+        permission_mode,
         tools_root,
         execution,
         gateway_image,
@@ -582,7 +638,8 @@ pub fn run(argv: &[String]) {
             std::process::exit(2);
         }
         if request.tools != Some(nxa_config::ServerToolsMode::Real)
-            || !request.strict_tools
+            || (!request.strict_tools
+                && request.permission_mode != Some(nxa_config::PermissionMode::Strict))
             || request.session_store.is_some()
             || request.execution == Some(ExecutionMode::Container)
             || request.gateway_image.is_some()
@@ -610,7 +667,6 @@ pub fn run(argv: &[String]) {
     for notice in loaded.take_notices() {
         eprintln!("nxa-server: {notice}");
     }
-    print_config_check(loaded.settings(), check_config, print_effective_config);
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -620,6 +676,7 @@ pub fn run(argv: &[String]) {
     let managed_config = loaded.take_managed_configuration();
     let resolved =
         resolve_launch(&loaded, &request).unwrap_or_else(|error| bootstrap_failure(error));
+    print_config_check(&resolved, check_config, print_effective_config);
     let needs_auth = resolved.tools_real || !resolved.config.providers().is_empty();
     let env_token = || match resolved.auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
@@ -657,6 +714,13 @@ pub fn run(argv: &[String]) {
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     let token = env_token();
+    #[cfg(unix)]
+    if peer_spec.is_some()
+        && (token.is_none() || !resolved.tools_real || request.tools_root.is_none())
+    {
+        eprintln!("nxa-server: peer mode requires --auth-token-env, --tools real and --tools-root");
+        std::process::exit(2);
+    }
     let ResolvedLaunch {
         config,
         config_path: path,
@@ -677,6 +741,14 @@ pub fn run(argv: &[String]) {
     } = resolved;
     // These are consumed by platform/feature-specific startup branches below.
     let _ = (&gateway_image, &workload_image, windows_beta);
+    let explicit_permission_mode = settings.permission_mode();
+    let effective_permission_mode = (execution == ExecutionMode::Local && tools_real).then(|| {
+        explicit_permission_mode.unwrap_or(if strict_tools {
+            nxa_config::PermissionMode::Strict
+        } else {
+            nxa_config::PermissionMode::Development
+        })
+    });
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let managed_history = {
         if history_default && (!tools_real || !strict_tools || tools_root.is_none()) {
@@ -724,7 +796,11 @@ pub fn run(argv: &[String]) {
         feature = "session-tasks-internal",
         any(target_os = "macos", target_os = "linux")
     ))]
-    let shutdown_signals = if tools_real && !strict_tools && execution == ExecutionMode::Local {
+    let shutdown_signals = if tools_real
+        && !strict_tools
+        && execution == ExecutionMode::Local
+        && explicit_permission_mode != Some(nxa_config::PermissionMode::Unrestricted)
+    {
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
         Some(
             signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]).unwrap_or_else(
@@ -745,6 +821,10 @@ pub fn run(argv: &[String]) {
             std::process::exit(1);
         });
     let mut server = Server::new(runtime.handle().clone());
+    #[cfg(unix)]
+    {
+        server.auth_token_env = resolved.auth_token_env;
+    }
     #[cfg(unix)]
     if desktop_launcher {
         server.set_desktop_launcher();
@@ -822,13 +902,20 @@ pub fn run(argv: &[String]) {
     if tools_real {
         #[cfg(unix)]
         eprintln!(
-            "nxa-server: tool network {} ({execution:?}; filesystem and approvals unchanged)",
+            "nxa-server: tool network {} ({execution:?}; permission_mode={})",
             if settings.tools().network_access {
                 "enabled"
             } else {
                 "disabled"
-            }
+            },
+            effective_permission_mode.map_or("null", nxa_config::PermissionMode::as_str)
         );
+        #[cfg(unix)]
+        if effective_permission_mode == Some(nxa_config::PermissionMode::Unrestricted) {
+            eprintln!(
+                "SECURITY WARNING: unrestricted native execution bypasses sandbox isolation and can access the operator's files and inherited environment."
+            );
+        }
         // Fail fast on an unreadable jail before accepting sessions.
         #[cfg(unix)]
         let root = tools_root.expect("real tools resolved before opening history");
@@ -842,6 +929,21 @@ pub fn run(argv: &[String]) {
                 std::process::exit(2);
             });
         let mode = match execution {
+            #[cfg(unix)]
+            ExecutionMode::Local
+                if explicit_permission_mode == Some(nxa_config::PermissionMode::Unrestricted) =>
+            {
+                ToolsMode::Unrestricted { root: root.clone() }
+            }
+            #[cfg(not(unix))]
+            ExecutionMode::Local
+                if explicit_permission_mode == Some(nxa_config::PermissionMode::Unrestricted) =>
+            {
+                eprintln!(
+                    "nxa-server: explicit unrestricted permission mode is unavailable on this platform"
+                );
+                std::process::exit(2);
+            }
             ExecutionMode::Local if strict_tools => ToolsMode::RealFiles { root: root.clone() },
             ExecutionMode::Local => ToolsMode::Development { root: root.clone() },
             ExecutionMode::Container => {
@@ -986,13 +1088,14 @@ pub fn run(argv: &[String]) {
                 "SECURITY WARNING: container isolation is not validated on native Linux; workspace is live-mounted and public egress/host-LAN-metadata denial are unverified."
             );
             eprintln!(
-                "nxa-server loopback API on 127.0.0.1:{port} (container tools at {}, {providers}, authenticated; never expose)",
+                "nxa-server loopback API on 127.0.0.1:{port} (container tools at {}, permission_mode=null, {providers}, authenticated; never expose)",
                 root.display()
             );
         } else {
             eprintln!(
-                "nxa-server loopback API on 127.0.0.1:{port} (real tools at {}, strict={strict_tools}, {providers}, authenticated; never expose)",
-                root.display()
+                "nxa-server loopback API on 127.0.0.1:{port} (real tools at {}, strict={strict_tools}, permission_mode={}, {providers}, authenticated; never expose)",
+                root.display(),
+                effective_permission_mode.map_or("null", nxa_config::PermissionMode::as_str)
             );
         }
         #[cfg(not(unix))]
@@ -1007,12 +1110,13 @@ pub fn run(argv: &[String]) {
                 "Windows project read/list only"
             };
             eprintln!(
-                "nxa-server loopback API on 127.0.0.1:{port} ({tool_mode}, {providers}, authenticated; never expose)"
+                "nxa-server loopback API on 127.0.0.1:{port} ({tool_mode}, permission_mode={}, {providers}, authenticated; never expose)",
+                effective_permission_mode.map_or("null", nxa_config::PermissionMode::as_str)
             );
         }
     } else {
         eprintln!(
-            "nxa-server loopback API on 127.0.0.1:{port} (workspace tools disabled, {providers}, {}; never expose)",
+            "nxa-server loopback API on 127.0.0.1:{port} (workspace tools disabled, permission_mode=null, {providers}, {}; never expose)",
             if token.is_some() {
                 "authenticated"
             } else {
@@ -1020,7 +1124,10 @@ pub fn run(argv: &[String]) {
             }
         );
     }
+    #[cfg(feature = "web")]
     eprintln!("nxa-server: embedded web client at http://127.0.0.1:{port}/");
+    #[cfg(not(feature = "web"))]
+    eprintln!("nxa-server: API at http://127.0.0.1:{port}/ (web client unavailable in this build)");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if windows_desktop_handoff {
         use std::io::Write;
@@ -1050,7 +1157,21 @@ pub fn run(argv: &[String]) {
             std::process::exit(1);
         }
     }
+    #[cfg(unix)]
+    let peers = peer_spec.map(|spec| {
+        crate::server::peer::install(&mut server, spec).unwrap_or_else(|message| {
+            eprintln!("nxa-server: peer startup refused ({message})");
+            std::process::exit(1);
+        })
+    });
     let server = Arc::new(server);
+    #[cfg(unix)]
+    if let Some(peers) = peers {
+        peers.start(&server).unwrap_or_else(|message| {
+            eprintln!("nxa-server: peer startup failed ({message})");
+            std::process::exit(1);
+        });
+    }
     #[cfg(all(
         feature = "session-tasks-internal",
         any(target_os = "macos", target_os = "linux")
@@ -1632,5 +1753,68 @@ mod cov_main_args {
         usage(&["--tools", "shell"]);
         usage(&["--tools", ""]);
         usage(&["--tools-root"]);
+    }
+
+    #[test]
+    fn permission_mode_flag_is_explicit_closed_case_sensitive_and_unique() {
+        assert!(matches!(
+            parse_args(&argv(&[])),
+            CliAction::Run {
+                permission_mode: None,
+                ..
+            }
+        ));
+        for (value, expected) in [
+            ("strict", nxa_config::PermissionMode::Strict),
+            ("development", nxa_config::PermissionMode::Development),
+            ("unrestricted", nxa_config::PermissionMode::Unrestricted),
+        ] {
+            assert!(matches!(
+                parse_args(&argv(&["--permission-mode", value])),
+                CliAction::Run {
+                    permission_mode: Some(mode),
+                    ..
+                } if mode == expected
+            ));
+        }
+        for flags in [
+            vec!["--permission-mode"],
+            vec!["--permission-mode", ""],
+            vec!["--permission-mode", "Strict"],
+            vec!["--permission-mode", "DEVELOPMENT"],
+            vec!["--permission-mode", "auto"],
+            vec!["--permission-mode", "strict", "--permission-mode", "strict"],
+            vec![
+                "--permission-mode",
+                "strict",
+                "--permission-mode",
+                "development",
+            ],
+            vec!["--permission-mode", "--strict-tools"],
+        ] {
+            usage(&flags);
+        }
+        let CliAction::Run {
+            strict_tools,
+            permission_mode,
+            ..
+        } = parse_args(&argv(&["--strict-tools", "--permission-mode", "strict"]))
+        else {
+            panic!("legacy strict and explicit strict parse");
+        };
+        assert!(strict_tools);
+        assert_eq!(permission_mode, Some(nxa_config::PermissionMode::Strict));
+        assert!(matches!(
+            parse_args(&argv(&[
+                "--strict-tools",
+                "--permission-mode",
+                "development"
+            ])),
+            CliAction::Run {
+                strict_tools: true,
+                permission_mode: Some(nxa_config::PermissionMode::Development),
+                ..
+            }
+        ));
     }
 }

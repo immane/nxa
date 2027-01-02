@@ -35,6 +35,36 @@ pub enum ServerToolsMode {
     Real,
 }
 
+/// Operator-selected local execution authorization mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    Strict,
+    Development,
+    Unrestricted,
+}
+
+impl PermissionMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Development => "development",
+            Self::Unrestricted => "unrestricted",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "strict" => Some(Self::Strict),
+            "development" => Some(Self::Development),
+            "unrestricted" => Some(Self::Unrestricted),
+            _ => None,
+        }
+    }
+}
+
 /// Existing command-line startup defaults, without credentials or policy bypasses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default = "LaunchSettings::empty", deny_unknown_fields)]
@@ -154,6 +184,7 @@ fn benchmark_defaults() -> EffectiveSettings {
         tools: ToolsSettings::default(),
         launch: LaunchSettings::default(),
         tui: TuiSettings::default(),
+        legacy_strict_tools_required: false,
     }
 }
 
@@ -252,8 +283,29 @@ pub struct ToolsSettings {
     /// Tool subprocess networking, independent of provider access and approvals.
     #[serde(default = "network_enabled")]
     pub network_access: bool,
+    /// Explicit operator-selected local permission mode.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_permission_mode"
+    )]
+    pub permission_mode: Option<PermissionMode>,
     pub list_entry_limit: usize,
     pub search_file_bytes: u64,
+}
+
+fn deserialize_permission_mode<'de, D>(deserializer: D) -> Result<Option<PermissionMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    PermissionMode::deserialize(deserializer).map(Some)
+}
+
+fn parse_permission_mode_value(value: &Value) -> Result<PermissionMode, ConfigError> {
+    value
+        .as_str()
+        .and_then(PermissionMode::parse)
+        .ok_or_else(|| invalid("permission mode is invalid"))
 }
 
 fn network_enabled() -> bool {
@@ -274,6 +326,7 @@ impl Default for ToolsSettings {
     fn default() -> Self {
         Self {
             network_access: true,
+            permission_mode: None,
             list_entry_limit: LIST_ENTRY_LIMIT,
             search_file_bytes: SEARCH_FILE_BYTES,
         }
@@ -301,6 +354,7 @@ pub struct EffectiveSettings {
     tools: ToolsSettings,
     launch: LaunchSettings,
     tui: TuiSettings,
+    legacy_strict_tools_required: bool,
 }
 
 impl EffectiveSettings {
@@ -309,6 +363,59 @@ impl EffectiveSettings {
         if let Some(enabled) = enabled {
             self.tools.network_access = enabled;
         }
+    }
+
+    /// Returns true when any layer on the selected profile's active chain
+    /// sets legacy `launch.strict_tools: true`, even if a later layer sets it
+    /// to false. Inactive profiles are excluded. The launch resolver combines
+    /// this with CLI strict/selection precedence.
+    #[must_use]
+    pub fn legacy_strict_tools_required(&self) -> bool {
+        self.legacy_strict_tools_required
+    }
+
+    /// Returns the explicit permission mode selected by the active layer
+    /// chain, if any. Legacy `strict_tools: true` is reported separately via
+    /// [`Self::legacy_strict_tools_required`].
+    #[must_use]
+    pub fn permission_mode(&self) -> Option<PermissionMode> {
+        self.tools.permission_mode
+    }
+
+    /// Resolve once at the trusted launcher boundary. Keep the explicit
+    /// selection separate so paired processes preserve legacy-only argv.
+    pub fn resolve_permission_mode(
+        &mut self,
+        cli: Option<PermissionMode>,
+        strict_flag: bool,
+        real_local_tools: bool,
+    ) -> Result<PermissionMode, &'static str> {
+        use PermissionMode::{Development, Strict, Unrestricted};
+        let configured = self.permission_mode();
+        if cli.zip(configured).is_some_and(|(a, b)| a != b) {
+            return Err("conflicting permission modes");
+        }
+        let Some(mode) = cli.or(configured) else {
+            return Ok(if strict_flag || self.launch.strict_tools == Some(true) {
+                Strict
+            } else {
+                Development
+            });
+        };
+        if !real_local_tools {
+            return Err("permission mode requires enabled local tools");
+        }
+        if (strict_flag || self.legacy_strict_tools_required) && mode != Strict {
+            return Err("permission mode conflicts with strict tools");
+        }
+        if mode != Strict && !cfg!(any(target_os = "macos", target_os = "linux")) {
+            return Err("permission mode unavailable on this platform");
+        }
+        if mode == Unrestricted && !self.tools.network_access {
+            return Err("unrestricted permission mode requires enabled tool networking");
+        }
+        self.tools.permission_mode = Some(mode);
+        Ok(mode)
     }
 
     /// Returns the effective run limits.
@@ -426,7 +533,23 @@ pub fn default_base_path() -> Option<PathBuf> {
 /// The output is plain pretty JSON, without comments.
 #[must_use]
 pub fn settings_json(settings: &EffectiveSettings) -> String {
-    serde_json::to_string_pretty(&serde_json::json!({
+    settings_document(settings, None)
+}
+
+/// Add the resolved launch report without changing persisted revision-1 settings.
+pub fn settings_json_with_execution(
+    settings: &EffectiveSettings,
+    backend: &'static str,
+    mode: Option<PermissionMode>,
+) -> String {
+    settings_document(
+        settings,
+        Some(serde_json::json!({"backend":backend, "permission_mode":mode})),
+    )
+}
+
+fn settings_document(settings: &EffectiveSettings, execution: Option<Value>) -> String {
+    let mut document = serde_json::json!({
         "runtime": {
             "max_model_turns_per_run": settings.limits.max_model_turns_per_run,
             "max_tool_calls_per_run": settings.limits.max_tool_calls_per_run,
@@ -446,8 +569,12 @@ pub fn settings_json(settings: &EffectiveSettings) -> String {
         "tools": settings.tools,
         "launch": settings.launch,
         "tui": settings.tui,
-    }))
-    .expect("validated operational settings are JSON serializable")
+    });
+    if let Some(report) = execution {
+        document["execution"] = report;
+    }
+    serde_json::to_string_pretty(&document)
+        .expect("validated operational settings are JSON serializable")
 }
 
 pub(crate) fn parse_settings(text: &str) -> Result<Value, ConfigError> {
@@ -518,7 +645,7 @@ fn apply_layer(
         return Err(invalid("settings revision is unsupported"));
     }
     if let Some(defaults) = object.get("defaults") {
-        apply_profile(settings, section(defaults)?)?;
+        apply_profile(settings, section(defaults)?, true)?;
     }
     if let Some(tui) = object.get("tui") {
         apply_tui(settings, tui)?;
@@ -536,10 +663,12 @@ fn apply_layer(
         let inherited = settings.clone();
         for (key, value) in profiles {
             if key == profile.key() {
-                apply_profile(settings, section(value)?)?;
+                apply_profile(settings, section(value)?, true)?;
             } else {
-                // Invalid inactive profiles must not become latent startup failures.
-                apply_profile(&mut inherited.clone(), section(value)?)?;
+                // Invalid inactive profiles must not become latent startup
+                // failures, and unused profiles never select or conflict with
+                // the active permission mode chain.
+                apply_profile(&mut inherited.clone(), section(value)?, false)?;
             }
         }
     }
@@ -555,6 +684,7 @@ fn section(value: &Value) -> Result<&Map<String, Value>, ConfigError> {
 fn apply_profile(
     settings: &mut EffectiveSettings,
     object: &Map<String, Value>,
+    active: bool,
 ) -> Result<(), ConfigError> {
     reject_unknown(
         object,
@@ -691,13 +821,28 @@ fn apply_profile(
         settings.server = server;
     }
     if let Some(tools) = object.get("tools") {
+        let tools = section(tools)?;
+        let mut overlay = tools.clone();
+        let explicit_mode = overlay
+            .remove("permission_mode")
+            .map(|value| parse_permission_mode_value(&value))
+            .transpose()?;
+        let previous_mode = settings.tools.permission_mode;
+        if active
+            && let Some(mode) = explicit_mode
+            && let Some(previous) = previous_mode
+            && previous != mode
+        {
+            return Err(invalid("conflicting permission modes"));
+        }
         let mut merged = serde_json::to_value(&settings.tools)
             .map_err(|_| invalid("tools settings are invalid"))?;
-        merge_partial(&mut merged, tools)?;
-        let tools: ToolsSettings =
+        merge_partial(&mut merged, &Value::Object(overlay))?;
+        let mut parsed: ToolsSettings =
             serde_json::from_value(merged).map_err(|_| invalid("tools settings are invalid"))?;
-        tools.validate()?;
-        settings.tools = tools;
+        parsed.validate()?;
+        parsed.permission_mode = explicit_mode.or(previous_mode);
+        settings.tools = parsed;
     }
     if let Some(launch) = object.get("launch") {
         section(launch)?;
@@ -716,6 +861,9 @@ fn apply_profile(
             merged.execution = overlay.execution;
         }
         if overlay.strict_tools.is_some() {
+            if active && overlay.strict_tools == Some(true) {
+                settings.legacy_strict_tools_required = true;
+            }
             merged.strict_tools = overlay.strict_tools;
         }
         if overlay.tools_root.is_some() {
@@ -738,6 +886,17 @@ fn apply_profile(
     }
     if let Some(tui) = object.get("tui") {
         apply_tui(settings, tui)?;
+    }
+    if active
+        && settings.legacy_strict_tools_required
+        && settings
+            .tools
+            .permission_mode
+            .is_some_and(|mode| mode != PermissionMode::Strict)
+    {
+        return Err(invalid(
+            "conflicting permission mode and legacy strict tools",
+        ));
     }
     settings
         .limits
@@ -1542,5 +1701,294 @@ mod tests {
         );
         assert!(merge_partial(&mut value, &serde_json::json!({"theme": {"unknown": 1}})).is_err());
         assert!(merge_partial(&mut value, &serde_json::json!({"theme": 1})).is_err());
+    }
+
+    #[test]
+    fn launch_mode_preserves_legacy_resolution_and_rejects_incompatible_explicit_modes() {
+        use PermissionMode::{Development, Strict, Unrestricted};
+        let mut settings = SettingsProfile::Server.defaults();
+        settings.legacy_strict_tools_required = true;
+        settings.launch.strict_tools = Some(false);
+        assert_eq!(
+            settings.resolve_permission_mode(None, false, true),
+            Ok(Development)
+        );
+        assert_eq!(settings.permission_mode(), None);
+        assert!(
+            settings
+                .resolve_permission_mode(Some(Unrestricted), false, true)
+                .is_err()
+        );
+        assert!(
+            settings
+                .resolve_permission_mode(Some(Development), false, true)
+                .is_err()
+        );
+        assert!(
+            settings
+                .resolve_permission_mode(Some(Strict), false, false)
+                .is_err()
+        );
+        assert_eq!(
+            settings.resolve_permission_mode(Some(Strict), true, true),
+            Ok(Strict)
+        );
+        assert!(
+            settings
+                .resolve_permission_mode(Some(Development), false, true)
+                .is_err()
+        );
+        let mut settings = SettingsProfile::Server.defaults();
+        settings.override_tool_network(Some(false));
+        assert!(
+            settings
+                .resolve_permission_mode(Some(Unrestricted), false, true)
+                .is_err()
+        );
+        assert!(
+            settings
+                .resolve_permission_mode(Some(Development), true, true)
+                .is_err()
+        );
+        assert_eq!(
+            settings.resolve_permission_mode(None, true, true),
+            Ok(Strict)
+        );
+        assert_eq!(settings.permission_mode(), None);
+    }
+
+    #[test]
+    fn permission_mode_api_and_closed_tools_validation() {
+        for (mode, text) in [
+            (PermissionMode::Strict, "strict"),
+            (PermissionMode::Development, "development"),
+            (PermissionMode::Unrestricted, "unrestricted"),
+        ] {
+            assert_eq!(mode.as_str(), text);
+            assert_eq!(PermissionMode::parse(text), Some(mode));
+        }
+        for invalid in ["", "Strict", "DEVELOPMENT", " restricted", "unrestricted "] {
+            assert_eq!(PermissionMode::parse(invalid), None);
+        }
+        let legacy: ToolsSettings =
+            serde_json::from_str(r#"{"list_entry_limit":1,"search_file_bytes":2}"#).unwrap();
+        assert_eq!(legacy.permission_mode, None);
+        assert!(
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("permission_mode")
+        );
+        let explicit: ToolsSettings = serde_json::from_str(
+            r#"{"list_entry_limit":1,"search_file_bytes":2,"permission_mode":"development"}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit.permission_mode, Some(PermissionMode::Development));
+        assert_eq!(
+            serde_json::from_str::<Value>(&serde_json::to_string(&explicit).unwrap()).unwrap()["permission_mode"],
+            "development"
+        );
+        for value in ["null", "1", "true", "\"Development\"", "\"unknown\""] {
+            let document = format!(
+                r#"{{"list_entry_limit":1,"search_file_bytes":2,"permission_mode":{value}}}"#
+            );
+            assert!(
+                serde_json::from_str::<ToolsSettings>(&document).is_err(),
+                "accepted {document}"
+            );
+            let layer =
+                format!(r#"{{"revision":1,"defaults":{{"tools":{{"permission_mode":{value}}}}}}}"#);
+            assert!(
+                apply_layer(
+                    &mut SettingsProfile::Tui.defaults(),
+                    &layer,
+                    SettingsProfile::Tui
+                )
+                .is_err(),
+                "accepted {layer}"
+            );
+        }
+        let mut settings = SettingsProfile::Tui.defaults();
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"defaults":{"tools":{"permission_mode":"unrestricted"}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert_eq!(
+            settings.permission_mode(),
+            Some(PermissionMode::Unrestricted)
+        );
+        let printed: Value = serde_json::from_str(&settings_json(&settings)).unwrap();
+        assert_eq!(printed["tools"]["permission_mode"], "unrestricted");
+    }
+
+    #[test]
+    fn active_permission_modes_must_agree_and_inactive_profiles_do_not_select() {
+        let mut settings = SettingsProfile::Tui.defaults();
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"defaults":{"tools":{"permission_mode":"strict"}},"profiles":{"tui":{"tools":{"permission_mode":"strict"}},"server":{"tools":{"permission_mode":"development"}}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert_eq!(settings.permission_mode(), Some(PermissionMode::Strict));
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"strict"}}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert_eq!(settings.permission_mode(), Some(PermissionMode::Strict));
+        assert!(
+            apply_layer(
+                &mut settings,
+                r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"development"}}}}"#,
+                SettingsProfile::Tui,
+            )
+            .is_err()
+        );
+        let mut server = SettingsProfile::Server.defaults();
+        assert!(
+            apply_layer(
+                &mut server,
+                r#"{"revision":1,"defaults":{"tools":{"permission_mode":"strict"}},"profiles":{"server":{"tools":{"permission_mode":"development"}}}}"#,
+                SettingsProfile::Server,
+            )
+            .is_err()
+        );
+        assert!(
+            apply_layer(
+                &mut SettingsProfile::Tui.defaults(),
+                r#"{"revision":1,"profiles":{"server":{"tools":{"permission_mode":"bad"}}}}"#,
+                SettingsProfile::Tui,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_strict_in_any_active_layer_is_sticky_and_conflicts_only_with_modes() {
+        let mut settings = SettingsProfile::Tui.defaults();
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert!(settings.legacy_strict_tools_required());
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert_eq!(settings.launch().strict_tools, Some(false));
+        assert!(settings.legacy_strict_tools_required());
+        assert_eq!(settings.permission_mode(), None);
+        assert!(
+            apply_layer(
+                &mut settings,
+                r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"development"}}}}"#,
+                SettingsProfile::Tui,
+            )
+            .is_err()
+        );
+
+        let mut strict = SettingsProfile::Tui.defaults();
+        apply_layer(
+            &mut strict,
+            r#"{"revision":1,"defaults":{"launch":{"strict_tools":true},"tools":{"permission_mode":"strict"}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert!(strict.legacy_strict_tools_required());
+        assert_eq!(strict.permission_mode(), Some(PermissionMode::Strict));
+        assert!(
+            apply_layer(
+                &mut SettingsProfile::Tui.defaults(),
+                r#"{"revision":1,"defaults":{"launch":{"strict_tools":true},"tools":{"permission_mode":"development"}}}"#,
+                SettingsProfile::Tui,
+            )
+            .is_err()
+        );
+
+        let mut inactive = SettingsProfile::Tui.defaults();
+        apply_layer(
+            &mut inactive,
+            r#"{"revision":1,"profiles":{"server":{"launch":{"strict_tools":true}}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert!(!inactive.legacy_strict_tools_required());
+        let mut legacy_false = SettingsProfile::Tui.defaults();
+        apply_layer(
+            &mut legacy_false,
+            r#"{"revision":1,"defaults":{"launch":{"strict_tools":false}}}"#,
+            SettingsProfile::Tui,
+        )
+        .unwrap();
+        assert!(!legacy_false.legacy_strict_tools_required());
+        assert_eq!(legacy_false.permission_mode(), None);
+    }
+
+    #[test]
+    fn load_settings_checks_conflicts_across_base_and_overlays() {
+        let dir = std::env::temp_dir().join(format!(
+            "nxa-settings-permission-modes-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("base.jsonc");
+        let overlay = dir.join("overlay.jsonc");
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &overlay,
+            r#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+        )
+        .unwrap();
+        let loaded = load_settings(
+            SettingsProfile::Tui,
+            Some(&base),
+            std::slice::from_ref(&overlay),
+        )
+        .unwrap();
+        assert!(loaded.legacy_strict_tools_required());
+        assert_eq!(loaded.launch().strict_tools, Some(false));
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"tools":{"permission_mode":"development"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &overlay,
+            r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"strict"}}}}"#,
+        )
+        .unwrap();
+        assert!(
+            load_settings(
+                SettingsProfile::Tui,
+                Some(&base),
+                std::slice::from_ref(&overlay)
+            )
+            .is_err()
+        );
+        std::fs::write(
+            &overlay,
+            r#"{"revision":1,"profiles":{"tui":{"tools":{"permission_mode":"development"}},"server":{"tools":{"permission_mode":"strict"}}}}"#,
+        )
+        .unwrap();
+        let loaded = load_settings(
+            SettingsProfile::Tui,
+            Some(&base),
+            std::slice::from_ref(&overlay),
+        )
+        .unwrap();
+        assert_eq!(loaded.permission_mode(), Some(PermissionMode::Development));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
