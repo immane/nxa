@@ -1,6 +1,6 @@
 # Task 26: Final core boundary and freeze
 
-**Status: In progress on `0.7.0-beta.0`. Completion releases the `0.7` beta/prerelease; no stable `0.7.0` release is planned in Task 26.** Keep `0.6.x` repair-only
+**Status: Complete on 2027-01-02. The `0.7` beta/prerelease is published as `v0.7.0-beta.0`; no stable `0.7.0` release is planned in Task 26.** Keep `0.6.x` repair-only
 under the [Task 25 policy](25-core-stabilization-and-modularization.md#version-and-freeze-policy).
 Target the boundary changes at the `0.7` beta line. Do not promote to a stable
 version on design approval, prototype completion or a partial pass.
@@ -463,8 +463,9 @@ and fixtures in the contracts before freezing them.
   native/portable verification. Independent Opus 5.5 review passed with
   evidence conditions closed in the candidate record. These 26L DMG results
   remain historical evidence; the 26M operator matrix supersedes the final
-  distribution formats and the Full-DMG-only size gate. 26M remains open.
-- [ ] **26M — Freeze and release the `0.7` beta.** Require all preceding gates,
+  distribution formats and the Full-DMG-only size gate, and 26M closure is
+  recorded in [26m-release.md](evidence/26m-release.md).
+- [x] **26M — Freeze and release the `0.7` beta.** Require all preceding gates,
   including 26J review condition C3.
   Record the capability matrix, compatibility fixtures, ownership, migration
   notes, feature-variant distribution metadata and signed artifact digests.
@@ -477,7 +478,12 @@ and fixtures in the contracts before freezing them.
   release in Task 26. Developer ID signing and stable-release notarization
   remain deferred to a future stable release. Publish the `0.7` beta/prerelease
   and hand off to [26WA and 26WB](26w-windows-platform-parity.md#development-order)
-  before Task 27. Current freeze, artifacts, acceptance and capability records:
+  before Task 27. **Released as GitHub prerelease
+  [`v0.7.0-beta.0`](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)**
+  (annotated tag on `main` merge `081b440c`; 22 assets from clean build source
+  `e0558d6a`, exact bytes downloaded and hash-matched; Homebrew `immane/tap`
+  `nxa` and `nxa-runtime` verified with actual installs; M5 and M7 independent
+  review PASS). Freeze, artifacts, acceptance and capability records:
   [26m-release.md](evidence/26m-release.md) and
   [26m-capability-matrix.md](evidence/26m-capability-matrix.md); historical
   local prerequisites and implementation notes:

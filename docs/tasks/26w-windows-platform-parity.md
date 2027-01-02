@@ -1,8 +1,9 @@
 # Task 26W — Native Windows platform parity
 
-**Status: Planned after [26M](26-final-core-boundary-and-freeze.md#after-the-freeze)
-publishes the `0.7` beta.** This is follow-up platform work, not a condition
-for releasing Task 26. Use [Task 16](16-windows-native-port.md) for Windows
+**Status: Ready after [26M](26-final-core-boundary-and-freeze.md#after-the-freeze)
+published the `0.7` beta (`v0.7.0-beta.0`).** This is follow-up platform work,
+not a condition for releasing Task 26; 26WA and 26WB follow the published
+beta before Task 27. Use [Task 16](16-windows-native-port.md) for Windows
 implementation constraints, native test cases and stable-release criteria.
 
 ## Development order

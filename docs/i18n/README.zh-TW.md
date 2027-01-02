@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="標示 1.44 MB 的 nxa 軟碟" width="216" /><br />
   <strong>能裝進軟碟的程式碼代理程式。</strong><br />
-  一份 1.38 MiB 的 Mac 磁碟映像。五種執行方式。<br />
+  一份 1.37 MiB 的 Mac 磁碟映像。五種執行方式。<br />
   <sub>應用程式 · Web · 伺服器 · CLI · TUI</sub>
 </p>
 
@@ -41,7 +41,7 @@
 
 請 nxa 追查錯誤、解釋程式碼庫，或進行變更並執行檢查。在終端機中，按 **Tab** 可在 **Plan** 與 **Build** 之間切換。在 Web 用戶端中，選擇 **Read only** 即可進行調查，而不會編輯檔案或執行指令。相同的 Rust 執行環境同時驅動這兩種介面與桌面應用程式。
 
-**[v0.6.1-beta 是最新已發佈的版本](https://github.com/immane/nxa/releases/tag/v0.6.1-beta)**。**0.7.0-beta.0** 系列是 Task 26 目前的 Beta/預發行版本：它加入凍結的核心與擴充功能邊界、三種本機權限模式（Strict、Development 以及由操作員選擇的 Unrestricted），以及 0.7 Beta 套件矩陣；目前沒有發佈穩定 `0.7.0` 的計畫。在 macOS 與 Linux 上，無須安裝 Docker、外掛或 SDK，即可瀏覽專案、跨檔案修改程式碼、執行檢查並修正失敗。從 v0.6.0-beta 升級時，現有設定、已儲存的 revision-6 工作階段與外掛授權都會保留。
+**[v0.7.0-beta.0 是已發佈的 Task 26 Beta/預發行版本](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)**。它加入凍結的核心與擴充功能邊界、三種本機權限模式（Strict、Development 以及由操作員選擇的 Unrestricted），以及 0.7 Beta 套件矩陣；目前沒有發佈穩定 `0.7.0` 的計畫。GitHub Latest 仍為 `v0.6.1-beta`（非預發行版本），因此預設的 curl/PowerShell 安裝程式會繼續取得 `v0.6.1-beta`；請從其發行頁面下載 `v0.7.0-beta.0`，或透過 Homebrew 安裝。在 macOS 與 Linux 上，無須安裝 Docker、外掛或 SDK，即可瀏覽專案、跨檔案修改程式碼、執行檢查並修正失敗。從 v0.6.0-beta 升級時，現有設定、已儲存的 revision-6 工作階段與外掛授權都會保留。請參閱 [v0.7.0-beta.0 發行說明](../releases/v0.7.0-beta.0.md)。
 
 > **Windows Beta：** 原生 Windows x64 目前仍是受限 Beta：TUI 與 Headless 工作階段只能讀取與列出檔案；桌面/Windows Beta Server 增加有界搜尋、新建檔案以及固定形態的 MXC PowerShell；尚未支援 `host_patch`、覆寫、Skills、Helpers、外掛、背景工作、container、peer runtime 或 Development/Unrestricted 模式。桌面啟動器還依賴 WebView2 與另行發佈的固定版本 MXC 元件。原生 Windows 與 macOS/Linux 的功能對等屬於凍結後的平台工作，也是原地處理 NTFS checkout 時取得完整功能的途徑。Windows Beta 可在 NTFS 上原地使用上述受限工具集。目前如需完整功能，請使用 macOS/Linux 套件；WSL2 可以對存放在 WSL ext4 檔案系統的倉庫執行 Linux x86_64 套件，但 `/mnt/c` 上的 NTFS checkout 並不是經過驗證的完整功能路徑。詳見 [Windows 套件說明](../../packaging/windows/README.md)。
 
@@ -115,7 +115,7 @@ flowchart TB
 
 | 量測項目 | 結果 |
 | --- | --- |
-| [Task 26 Full DMG Beta 驗證](../tasks/evidence/26m-prerequisites.md) | **1,443,238 位元組** — App、Web 用戶端、伺服器、CLI 與 TUI 可全部放入一張 1.44 MB 的軟碟，比嚴格門檻低 31,322 位元組。只有 Full DMG 受大小門檻限制。 |
+| [Task 26 Full DMG Beta 驗證](../tasks/evidence/26m-release.md) | **1,436,998 位元組** — App、Web 用戶端、伺服器、CLI 與 TUI 可全部放入一張 1.44 MB 的軟碟，比嚴格門檻低 37,562 位元組。只有 Full DMG 受大小門檻限制。 |
 | [本機伺服器，0.6.0-beta 候選版本量測](../measurements.md#task-25-combined-macos-builds) | 未設定模型供應商時，七次啟動到首次通過健康檢查的耗時中位數為 **18.5 ms**，閒置時的 RSS 中位數為 **7.53 MiB**。 |
 | [終端機暖啟動，M0 參考建置](../tasks/04-m0-gates.md) | Linux x86_64 為 **12.4 ms** · macOS arm64 為 **32.3 ms**（每個主機 30 次啟動，至首次輸入回應的中位數時間，不含模型延遲）。 |
 | 在本機 Playground VM 中經過 10 回合後的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 加總常駐集大小（RSS）。 |
@@ -166,7 +166,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 開始使用
 
-**升級？** 請閱讀 [v0.6.1-beta 發行說明](../releases/v0.6.1-beta.md)（最新已發佈的版本）。來自 v0.6.0-beta 的現有 revision-6 工作階段、設定與外掛授權仍保持相容；舊的、混合的或帶有 `.migration.json` 標記的工作階段儲存會被拒絕且不作修改：[備份舊儲存並重新開始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。目前的儲存系統不會匯入或轉換舊快照，拒絕時舊檔案保持不變。0.7 Beta 系列仍為預發行版本；其 Task 26 提取與遷移紀錄正在為 Beta 發佈做最後定稿。
+**升級？** 請閱讀 [v0.7.0-beta.0 發行說明](../releases/v0.7.0-beta.0.md)了解 0.7 Beta，並閱讀 [v0.6.1-beta 說明](../releases/v0.6.1-beta.md)了解 GitHub Latest 頻道。來自 v0.6.0-beta 的現有 revision-6 工作階段、設定與外掛授權仍保持相容；舊的、混合的或帶有 `.migration.json` 標記的工作階段儲存會被拒絕且不作修改：[備份舊儲存並重新開始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。目前的儲存系統不會匯入或轉換舊快照，拒絕時舊檔案保持不變。0.7 Beta 系列仍為預發行版本；其提取、相容性與遷移紀錄見 [26M 發佈紀錄](../tasks/evidence/26m-release.md)和[能力矩陣](../tasks/evidence/26m-capability-matrix.md)。
 
 **終端機 · macOS Apple Silicon / Linux x86_64**
 
@@ -180,7 +180,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-安裝程式會取得最新已發佈的終端機資產（目前為 `v0.6.1-beta`）並驗證其 SHA-256 校驗和。在 macOS 與 Linux 上，安裝程式會將 `nxa` 放入 `~/.local/bin`。啟動 TUI 之前，請在伺服器的專案目錄中註冊你的專案資料夾，或[在 `tui.json` 中對應預設工作區](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要這項對應才能開啟共用歷史紀錄。
+安裝程式會從 GitHub Latest 取得最新的非預發行終端機資產（目前為 `v0.6.1-beta`）並驗證其 SHA-256 校驗和。由於 `v0.7.0-beta.0` 被標記為預發行版本，請從發行頁面明確下載其終端機資產，或透過 Homebrew 安裝。在 macOS 與 Linux 上，安裝程式會將 `nxa` 放入 `~/.local/bin`。啟動 TUI 之前，請在伺服器的專案目錄中註冊你的專案資料夾，或[在 `tui.json` 中對應預設工作區](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要這項對應才能開啟共用歷史紀錄。
 
 在專案中執行 `nxa`，選擇 **Free (Auto)** 或連接供應商，然後嘗試：*「追蹤這個專案如何啟動，並告訴我可以在哪裡加入測試。」* 使用 `:connect` 或 `/connect` 新增供應商，並使用 `:model` 切換模型。`nxa sessions list` 會顯示已儲存的工作階段（在 Windows 上使用 `.\nxa-cli.exe sessions list --project <checkout> --json`）。在 Windows 上，TUI 與桌面使用私有的 revision-6 檢出儲存；舊的、混合的或不受支援的快照版面配置會被拒絕且不作修改，並可備份後重設。
 
@@ -189,7 +189,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 ### 套件與手動下載
 
-`0.7` Beta 套件矩陣將完整的桌面 App、server+web+tui 終端機/瀏覽器套件以及最小化的 CLI/headless/Server API 套件區分開來。只有 macOS Full DMG 受嚴格的 `< 1,474,560` 位元組軟碟門檻限制；minimal 與 server+web+tui 則在不套用該門檻的情況下量測。`0.7.0-beta.0` 產物與 Homebrew 配方正在 Task 26M 中進行最後定稿；最新已發佈的版本仍為 `v0.6.1-beta`。
+`0.7` Beta 套件矩陣將完整的桌面 App、server+web+tui 終端機/瀏覽器套件以及最小化的 CLI/headless/Server API 套件區分開來。只有 macOS Full DMG 受嚴格的 `< 1,474,560` 位元組軟碟門檻限制；minimal 與 server+web+tui 則在不套用該門檻的情況下量測。`0.7.0-beta.0` 產物已發佈在[發行頁面](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)上，Homebrew 配方已發佈在 `immane/tap` 中；由於 0.7 是預發行版本，GitHub Latest 仍為 `v0.6.1-beta`。
 
 | 平台 | 套件 | 內容 | 啟動 |
 | --- | --- | --- | --- |
@@ -201,11 +201,11 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 | Windows 11，x64 | **Full** `.zip` | 桌面 App（`nxa.exe`）與具備 WebView2/MXC 的主控台/後端（`nxa-cli.exe`） | 解壓縮 ZIP 並執行 `.\nxa-cli.exe tui`，或開啟 `nxa.exe` 以使用桌面 Beta 版。 |
 | i686 WebVM | `nxa-i686-linux-musl` | 瀏覽器客體二進位檔；Task 26 未變更 | 供 [Playground](#試用-playground) 使用；無原生安裝。 |
 
-Homebrew 配方 `nxa` 與 `nxa-runtime` 都會安裝可執行檔 `nxa` 並宣告衝突，因此只能安裝其中一個。Windows Beta 桌面啟動器需要 WebView2 以及另行發佈的固定版本 [MXC 元件](../../packaging/windows/README.md)（`mxc-component-v1.1.0`）；終端機無須 MXC 即可執行。
+Homebrew 配方 `nxa` 與 `nxa-runtime` 都會安裝可執行檔 `nxa` 並宣告衝突，因此只能安裝其中一個。Windows Beta 桌面啟動器需要 WebView2 以及另行發佈的固定版本 [MXC 元件](../../packaging/windows/README.md)（`mxc-component-v1.1.0`）；終端機無須 MXC 即可執行。macOS Beta 套件採用 ad-hoc 簽章：透過 Homebrew 與 `curl` 下載的檔案不會被隔離，執行時不會出現 Gatekeeper 提示；而透過瀏覽器下載的 DMG 或 `.tar.gz` 會被隔離，可能需要明確選擇「仍要開啟」（Open Anyway）；Developer ID 簽章與公證仍是未來穩定版本的工作。
 
 ### 在本機執行 Web 用戶端
 
-執行 `nxa server`（Windows ZIP 中為 `.\nxa-cli.exe server`），並開啟 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) 探索介面。伺服器包含 Web 用戶端。依預設，工作區工具與專案目錄為關閉狀態（`--tools none`）；已移除的 `--tools fake` 會被拒絕，並引導改用 `--tools none`。在 macOS 與 Linux 上，使用 `--tools real` 時，本機工具預設為 Development，並接受 `--permission-mode strict|development|unrestricted`；只有操作員可以選取 Unrestricted，且缺少沙箱時絕不會從 Strict 或 Development 退回原生執行。在 Linux 與 macOS 上，獨立啟動的 `nxa server` 若使用 `--tools real` 及其所需的驗證權杖，在未選取工具根目錄時會建立或重複使用 `~/nxa-workspace` 作為預設工作區，而不是使用目前目錄。明確的 `--tools-root` 會覆寫 `defaults.launch.tools_root`，而無法使用的明確根目錄會啟動失敗且不會退回；需要目前目錄的呼叫端必須傳入 `--tools-root "$PWD"`。TUI/Headless、WebVM、容器明確授權以及獨立 Windows Beta 維持其現有約束；桌面應用程式會重複使用其選定的啟動目錄。此預設工作區行為屬於 0.7 Beta 系列，尚未包含在任何已發佈的版本中。
+執行 `nxa server`（Windows ZIP 中為 `.\nxa-cli.exe server`），並開啟 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) 探索介面。伺服器包含 Web 用戶端。依預設，工作區工具與專案目錄為關閉狀態（`--tools none`）；已移除的 `--tools fake` 會被拒絕，並引導改用 `--tools none`。在 macOS 與 Linux 上，使用 `--tools real` 時，本機工具預設為 Development，並接受 `--permission-mode strict|development|unrestricted`；只有操作員可以選取 Unrestricted，且缺少沙箱時絕不會從 Strict 或 Development 退回原生執行。在 Linux 與 macOS 上，獨立啟動的 `nxa server` 若使用 `--tools real` 及其所需的驗證權杖，在未選取工具根目錄時會建立或重複使用 `~/nxa-workspace` 作為預設工作區，而不是使用目前目錄。明確的 `--tools-root` 會覆寫 `defaults.launch.tools_root`，而無法使用的明確根目錄會啟動失敗且不會退回；需要目前目錄的呼叫端必須傳入 `--tools-root "$PWD"`。TUI/Headless、WebVM、容器明確授權以及獨立 Windows Beta 維持其現有約束；桌面應用程式會重複使用其選定的啟動目錄。此預設工作區行為屬於已發佈的 `0.7.0-beta.0` Beta 版本。
 
 若要聊天，包括使用 **Free (Auto)**，請將 `NXA_SERVER_TOKEN` 設為長度為 64 個字元的隨機十六進位權杖。啟動 `nxa server --auth-token-env NXA_SERVER_TOKEN`，並在**設定**中輸入相同的權杖。這會向本機伺服器驗證你的瀏覽器，而非向模型供應商驗證。設定模型後，用戶端會直接開啟真實工作區；未設定模型時，它會開啟供應商設定，同時仍可使用受同意確認約束的 Free (Auto)，且絕不會啟動模擬對話。專案工具與權限請參閱 [Web 設定](../design/14-web-client.md)。
 
@@ -369,7 +369,7 @@ sequenceDiagram
 
 ## 專案狀態
 
-**0.7.0-beta.0.** `0.7` 系列仍為 Beta/預發行版本；Task 26 不打算發佈穩定的 `0.7.0`。Task 26 已完成 26A–26L；26M 凍結、最終封裝與 Beta 發佈仍在進行中。該系列凍結了本機權限模型（Strict、Development 與由操作員選擇的 Unrestricted）、核心/擴充功能邊界及具參考主機的 peer-v2 契約，以及 0.7 Beta 套件矩陣（macOS Full DMG，加上 minimal/server+web+tui 套件以及在 `immane/tap` 提供的 Homebrew 配方，Linux minimal/server+web+tui `.tar.gz`，Windows minimal `.tar.gz` 加上 Full 可攜式 ZIP，以及維持不變的 i686 WebVM；Container 在 Task 29 之前從預設套件中省略）。應用程式層級的擴充功能控制仍屬實驗性且需選擇性啟用；正式主機與第一方套件屬於 Task 27 及後續任務。請參閱 [Task 26 狀態](../tasks/26-final-core-boundary-and-freeze.md)、[前置條件與本機驗證](../tasks/evidence/26m-prerequisites.md)、[最新已發佈版本的發行說明](../releases/v0.6.1-beta.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
+**v0.7.0-beta.0 已發佈（Task 26 Beta/預發行版本）。** Task 26 已完成至 26M；`0.7` 系列仍為 Beta/預發行版本，目前不打算發佈穩定 `0.7.0`。該系列凍結了本機權限模型（Strict、Development 與由操作員選擇的 Unrestricted）、核心/擴充功能邊界及具參考主機的 peer-v2 契約，以及 0.7 Beta 套件矩陣（macOS Full DMG，加上 minimal/server+web+tui 套件以及在 `immane/tap` 提供的 Homebrew 配方，Linux minimal/server+web+tui `.tar.gz`，Windows minimal `.tar.gz` 加上 Full 可攜式 ZIP，以及維持不變的 i686 WebVM；Container 在 Task 29 之前從預設套件中省略）。GitHub Latest 仍為 `v0.6.1-beta`（非預發行版本），供預設安裝程式使用；`v0.7.0-beta.0` 是明確下載的預發行版本，也可透過 Homebrew 安裝。應用程式層級的擴充功能控制仍屬實驗性且需選擇性啟用；正式主機與第一方套件屬於 Task 27 及後續任務，Windows 功能對等已移交給 Task 26W。請參閱 [Task 26 狀態](../tasks/26-final-core-boundary-and-freeze.md)、[26M 發佈紀錄](../tasks/evidence/26m-release.md)、[能力矩陣](../tasks/evidence/26m-capability-matrix.md)、[最新已發佈版本的發行說明](../releases/v0.7.0-beta.0.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
 
 ### 測試與證據
 

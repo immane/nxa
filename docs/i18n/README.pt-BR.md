@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="disquete nxa rotulado 1.44 MB" width="216" /><br />
   <strong>Um agente de programação que cabe em um disquete.</strong><br />
-  Uma imagem de disco para Mac de 1.38 MiB. Cinco formas de executar.<br />
+  Uma imagem de disco para Mac de 1.37 MiB. Cinco formas de executar.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
@@ -45,15 +45,18 @@ alternar entre **Plan** e **Build**. No cliente Web, escolha **Read only** para
 investigar sem edições nem comandos. O mesmo runtime em Rust alimenta ambas as
 interfaces e os aplicativos de desktop.
 
-**[v0.6.1-beta é a versão publicada mais recente](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).**
-A linha **0.7.0-beta.0** é a beta/pré-lançamento atual da Tarefa 26: ela adiciona
-o núcleo congelado e a fronteira de extensões, os três modos de permissão locais
-(Strict, Development e Unrestricted selecionado pelo operador) e a matriz de
-pacotes da beta 0.7; nenhuma versão estável `0.7.0` está planejada. No macOS e no
-Linux, você pode inspecionar um projeto, editar vários arquivos, executar
-verificações e corrigir falhas sem instalar Docker, plugins ou um SDK. Atualizar
-da v0.6.0-beta mantém sua configuração, suas sessões salvas de revisão 6 e suas
-permissões de plugins.
+**[v0.7.0-beta.0 é a beta/pré-lançamento publicada da Tarefa 26](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
+Ela adiciona o núcleo congelado e a fronteira de extensões, os três modos de
+permissão locais (Strict, Development e Unrestricted selecionado pelo operador)
+e a matriz de pacotes da beta 0.7; nenhuma versão estável `0.7.0` está
+planejada. O GitHub Latest continua sendo `v0.6.1-beta` (não pré-lançamento),
+portanto o instalador padrão de curl/PowerShell continua baixando
+`v0.6.1-beta`; baixe `v0.7.0-beta.0` da página de lançamento ou instale via
+Homebrew. No macOS e no Linux, você pode inspecionar um projeto, editar vários
+arquivos, executar verificações e corrigir falhas sem instalar Docker, plugins
+ou um SDK. Atualizar da v0.6.0-beta mantém sua configuração, suas sessões salvas
+de revisão 6 e suas permissões de plugins. Veja as
+[notas de lançamento da v0.7.0-beta.0](../releases/v0.7.0-beta.0.md).
 
 > **Windows Beta:** O Windows x64 nativo ainda é uma Beta restrita: sessões TUI
 > e Headless apenas leem e listam; o servidor desktop/Windows Beta acrescenta
@@ -151,7 +154,7 @@ flowchart TB
 
 | O que medimos | Resultado |
 | --- | --- |
-| [Verificação beta do DMG Full da Tarefa 26](../tasks/evidence/26m-prerequisites.md) | **1,443,238 bytes** — o App, o cliente Web, o servidor, a CLI e a TUI cabem em um disquete de 1.44 MB, 31,322 bytes abaixo do limite rigoroso. Somente o DMG Full está sujeito ao limite de tamanho. |
+| [Verificação beta do DMG Full da Tarefa 26](../tasks/evidence/26m-release.md) | **1,436,998 bytes** — o App, o cliente Web, o servidor, a CLI e a TUI cabem em um disquete de 1.44 MB, 37,562 bytes abaixo do limite rigoroso. Somente o DMG Full está sujeito ao limite de tamanho. |
 | [Servidor local, medição do candidato 0.6.0-beta](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** de mediana entre o lançamento e a primeira verificação de saúde bem-sucedida em sete inicializações · **7.53 MiB** de RSS mediana em repouso. Nenhum provedor de modelo foi configurado. |
 | [Inicialização a quente do terminal, builds de referência M0](../tasks/04-m0-gates.md) | **12.4 ms** no Linux x86_64 · **32.3 ms** no macOS arm64. Mediana do tempo até a primeira resposta de entrada em 30 inicializações por host, excluindo a latência do modelo. |
 | TUI + Headless após 10 turnos em uma VM local do Playground | **3.35 MiB** de tamanho do conjunto proporcional (PSS) · **7.63 MiB** de soma do tamanho do conjunto residente (RSS). |
@@ -253,16 +256,18 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Como começar
 
-**Está atualizando?** Leia as [notas de lançamento da v0.6.1-beta](../releases/v0.6.1-beta.md)
-(versão publicada mais recente). As sessões existentes de revisão 6, a
-configuração e as permissões de plugins continuam compatíveis desde a
-v0.6.0-beta; armazenamentos de sessões antigos, misturados ou marcados com
-`.migration.json` são recusados sem modificação:
+**Está atualizando?** Leia as [notas de lançamento da v0.7.0-beta.0](../releases/v0.7.0-beta.0.md)
+para a beta 0.7 e as [notas da v0.6.1-beta](../releases/v0.6.1-beta.md) para o
+canal GitHub Latest. As sessões existentes de revisão 6, a configuração e as
+permissões de plugins continuam compatíveis desde a v0.6.0-beta; armazenamentos
+de sessões antigos, misturados ou marcados com `.migration.json` são recusados
+sem modificação:
 [faça um backup do armazenamento antigo e comece do zero](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 O armazenamento atual não importa nem converte snapshots antigos, e a recusa
 deixa os arquivos antigos intactos. A linha beta 0.7 continua sendo
-pré-lançamento; seu registro de extração e migração da Tarefa 26 está sendo
-finalizado para o lançamento beta.
+pré-lançamento; seus registros de extração, compatibilidade e migração estão no
+[registro de lançamento 26M](../tasks/evidence/26m-release.md) e na
+[matriz de capacidades](../tasks/evidence/26m-capability-matrix.md).
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -276,11 +281,14 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Os instaladores baixam os recursos de terminal publicados mais recentes
-(atualmente `v0.6.1-beta`) e verificam suas somas de verificação SHA-256. No
-macOS e no Linux, o instalador coloca `nxa` em `~/.local/bin`. Antes de
-iniciar a TUI, registre a pasta do seu projeto no catálogo de projetos do
-servidor ou [mapeie o espaço de trabalho padrão em `tui.json`](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
+Os instaladores baixam os recursos de terminal mais recentes que não são
+pré-lançamento do GitHub Latest (atualmente `v0.6.1-beta`) e verificam suas
+somas de verificação SHA-256. Como `v0.7.0-beta.0` está marcado como
+pré-lançamento, baixe seus recursos de terminal explicitamente da página de
+lançamento ou instale via Homebrew. No macOS e no Linux, o instalador coloca
+`nxa` em `~/.local/bin`. Antes de iniciar a TUI, registre a pasta do seu projeto
+no catálogo de projetos do servidor ou
+[mapeie o espaço de trabalho padrão em `tui.json`](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
 A TUI precisa desse mapeamento para abrir o histórico compartilhado.
 
 Execute `nxa` no seu projeto, escolha **Free (Auto)** ou conecte um provedor e
@@ -301,8 +309,10 @@ A matriz de pacotes da beta `0.7` separa o App de desktop completo, o pacote
 server+web+tui de terminal/navegador e o pacote mínimo de CLI/headless/Server
 API. Somente o DMG Full do macOS está sujeito ao rigoroso limite de disquete de
 `< 1,474,560` bytes; minimal e server+web+tui são medidos sem ele. Os artefatos
-e as fórmulas do Homebrew da `0.7.0-beta.0` estão sendo finalizados na Tarefa
-26M; a versão publicada mais recente continua sendo `v0.6.1-beta`.
+da `0.7.0-beta.0` estão publicados na
+[página de lançamento](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)
+e as fórmulas do Homebrew estão publicadas em `immane/tap`; o GitHub Latest
+continua sendo `v0.6.1-beta` porque o lançamento 0.7 é um pré-lançamento.
 
 | Plataforma | Pacote | Conteúdo | Iniciar |
 | --- | --- | --- | --- |
@@ -318,7 +328,12 @@ As fórmulas do Homebrew `nxa` e `nxa-runtime` instalam ambas o executável `nxa
 e declaram conflito, então instale apenas uma. O iniciador de desktop beta do
 Windows exige WebView2 e o [componente MXC](../../packaging/windows/README.md)
 fixado e publicado separadamente (`mxc-component-v1.1.0`); o terminal funciona
-sem o MXC.
+sem o MXC. Os pacotes beta do macOS são assinados de forma ad-hoc: downloads do
+Homebrew e do `curl` não estão em quarentena e são executados sem avisos do
+Gatekeeper, enquanto um DMG ou `.tar.gz` baixado pelo navegador fica em
+quarentena e pode exigir **Abrir mesmo assim** explícito; a assinatura com
+Developer ID e a notarização continuam sendo trabalho futuro para uma versão
+estável.
 
 ### Execute o cliente Web localmente
 
@@ -340,8 +355,7 @@ que precisam do diretório atual devem passar `--tools-root "$PWD"`.
 TUI/Headless, WebVM, autorização explícita de contêiner e a Beta independente
 do Windows mantêm suas restrições existentes; o app de desktop reutiliza o
 diretório de inicialização selecionado. Esse comportamento de espaço de
-trabalho padrão faz parte da linha beta 0.7 e ainda não está em uma versão
-publicada.
+trabalho padrão faz parte da beta publicada `0.7.0-beta.0`.
 
 Para conversar, inclusive com **Free (Auto)**, defina `NXA_SERVER_TOKEN` com um
 token hexadecimal aleatório de 64 caracteres. Inicie
@@ -575,21 +589,25 @@ de Container continuam experimentais.
 
 ## Status do projeto
 
-**0.7.0-beta.0.** A linha `0.7` continua sendo beta/pré-lançamento; a Tarefa 26
-não planeja uma versão estável `0.7.0`. A Tarefa 26 concluiu 26A–26L; o
-congelamento 26M, o empacotamento final e o lançamento beta continuam em
-andamento. A linha congela o modelo de permissões locais (Strict, Development e
-Unrestricted selecionado pelo operador), a fronteira núcleo/extensões e o
-contrato peer-v2 com um host de referência, e a matriz de pacotes da beta 0.7
-(DMG Full de macOS mais pacotes minimal/server+web+tui com fórmulas do Homebrew
-em `immane/tap`, `.tar.gz` minimal/server+web+tui de Linux, `.tar.gz` minimal
-mais ZIP portátil Full do Windows, e i686 WebVM inalterado; Container omitido
-dos pacotes padrão até a Tarefa 29). O controle de extensões no nível da
-aplicação continua experimental e opcional; o host de produção e os pacotes de
-primeira parte pertencem às Tarefas 27+. Veja o
-[status da Tarefa 26](../tasks/26-final-core-boundary-and-freeze.md), os
-[pré-requisitos e a verificação local](../tasks/evidence/26m-prerequisites.md),
-as [notas da versão publicada mais recente](../releases/v0.6.1-beta.md) e o
+**v0.7.0-beta.0 publicada (beta/pré-lançamento da Tarefa 26).** A Tarefa 26
+está concluída até 26M; a linha `0.7` continua sendo beta/pré-lançamento e
+nenhuma versão estável `0.7.0` está planejada. A linha congela o modelo de
+permissões locais (Strict, Development e Unrestricted selecionado pelo
+operador), a fronteira núcleo/extensões e o contrato peer-v2 com um host de
+referência, e a matriz de pacotes da beta 0.7 (DMG Full de macOS mais pacotes
+minimal/server+web+tui com fórmulas do Homebrew em `immane/tap`, `.tar.gz`
+minimal/server+web+tui de Linux, `.tar.gz` minimal mais ZIP portátil Full do
+Windows, e i686 WebVM inalterado; Container omitido dos pacotes padrão até a
+Tarefa 29). O GitHub Latest continua sendo `v0.6.1-beta` (não pré-lançamento)
+para os instaladores padrão; `v0.7.0-beta.0` é um download explícito de
+pré-lançamento e uma instalação via Homebrew. O controle de extensões no nível
+da aplicação continua experimental e opcional; o host de produção e os pacotes
+de primeira parte pertencem às Tarefas 27+, com a paridade do Windows
+transferida para a Tarefa 26W. Veja o
+[status da Tarefa 26](../tasks/26-final-core-boundary-and-freeze.md), o
+[registro de lançamento 26M](../tasks/evidence/26m-release.md), a
+[matriz de capacidades](../tasks/evidence/26m-capability-matrix.md), as
+[notas da versão publicada mais recente](../releases/v0.7.0-beta.0.md) e o
 [guia de contribuição](../../CONTRIBUTING.md).
 
 ### Testes e evidências

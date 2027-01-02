@@ -1,9 +1,13 @@
 # Task 26M — final beta artifacts, acceptance and release record
 
-**Status (pre-publication):** M0–M4 complete and M5 independent review **PASS**
-for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02; M6 publication and M7
-final audit remain pending explicit authorization. Final artifacts are the 22 files from release workflow build-only
-run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
+**Status:** M0–M7 complete for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02:
+`v0.7.0-beta.0` is published as a GitHub prerelease with the exact 22 reviewed
+bytes, Homebrew formulae are published and installed/verified, and M5 and M7
+independent reviews are **PASS**. README/translation publication updates and
+Task 26 closure wording are on post-release docs commits `d91ed71f` and
+`c1e8c288` (closure PR #226); the temporary orchestration plan was deleted
+after final M7 PASS. Final artifacts are the 22 files from release workflow
+build-only run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
 forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
 resolved the branch ref to source commit
 `e0558d6a9f2fa04aa7be443dc423bdf3448c3183`. No stable `0.7.0` release is planned
@@ -17,8 +21,8 @@ and local implementation notes are in
 
 ## Freeze and build provenance
 
-- Version/tag: workspace `0.7.0-beta.0`, Python SDK `0.7.0b0`, intended tag
-  `v0.7.0-beta.0` (annotated tag, prerelease). No stable promotion.
+- Version/tag: workspace `0.7.0-beta.0`, Python SDK `0.7.0b0`, annotated tag
+  `v0.7.0-beta.0` (GitHub prerelease). No stable promotion.
 - Source revision for all 22 artifacts:
   `e0558d6a9f2fa04aa7be443dc423bdf3448c3183` on
   `fix/website-manual-provider-setup`, checked out cleanly by every job. The
@@ -106,7 +110,9 @@ The macOS DMG's mounted `Contents/Resources/nxa` size/hash matches
 4,508,400 bytes / `135bd1ea…`; `Info.plist` `CFBundleShortVersionString` is
 `0.7.0` and the multicall reports `nxa 0.7.0-beta.0`. The Full DMG payload is
 built by `scripts/package-macos-dmg.sh` with the default `tui,web,app` features
-plus `tui,web,app,session-tasks-internal`, `CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
+plus explicit `session-tasks-internal` (effective
+`tui,web,app,session-tasks-internal`; no `--no-default-features`),
+`CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
 and the size-oriented LLVM flags (no machine outliner, compact non-canonical
 unwind, no misched, basic regalloc, ext-tsp, inline threshold 5) targeting
 macOS 13; this is why the Full payload is smaller than the server-web-tui
@@ -271,11 +277,11 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
 - `Formula/nxa-runtime.rb`: `nxa-runtime` (minimal), SHA-256 `9ef1343547dda4f884f9f207513eaca9749592b8ab9229fc0f5d3b83da1ce6e6`.
 - Both require macOS arm64, install `libexec/nxa` and link `bin/nxa`, and
   declare a mutual conflict. `ruby -c` and `brew style` reported
-  **no offenses**. Tap `immane/homebrew-tap` (`immane/tap`) formula push and
-  actual `brew install immane/tap/nxa` / `nxa-runtime` verification are M6
-  post-publication steps because their URLs require published release assets.
+  **no offenses**. The tap push and actual `brew install immane/tap/nxa` /
+  `nxa-runtime` verification were completed as M6 post-publication steps (see
+  M6 publication verification below).
 
-## M6 publication plan (requires explicit authorization)
+## M6 publication plan and execution record
 
 - **Tag target and main reachability:** merge this branch into `main` through a
   pull request using a **true merge commit** (`--merge`, never squash or
@@ -343,6 +349,62 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   mark 26M complete, update Task 26 status and delete the temporary plan file
   only after final PASS.
 
+## M6 publication verification (2027-01-02)
+
+- **Main merge and tag:** PR
+  [#225](https://github.com/immane/nxa/pull/225) merged the release branch into
+  `main` with a true merge commit
+  `081b440ca597eb22b404ffd73244e20c0d7da930` (`Merge pull request #225 from
+  immane/fix/website-manual-provider-setup`). The merged tree matches branch
+  commit `0e6529ab`; `e0558d6a` is an ancestor of `main`; the tag-to-source
+  delta from `e0558d6a` is documentation/evidence only. Annotated tag
+  `v0.7.0-beta.0` (tag object `09043daa0adacf464e3a8e53b8c1a57bdb234751`)
+  points to `081b440c`; `git merge-base --is-ancestor e0558d6a v0.7.0-beta.0`
+  passed and the tag diff contained `docs/` only.
+- **Guarded workflow:** `release.yml` was disabled manually
+  (`state: disabled_manually`) before creating/pushing the tag; no tag-triggered
+  `Release` workflow run was created; the workflow was re-enabled after publication
+  (`state: active`). The workflow run list after publication contained no
+  `v0.7.0-beta.0` or new `Release` run.
+- **Publication:** `gh release create v0.7.0-beta.0 --verify-tag --prerelease
+  --title "nxa v0.7.0-beta.0" --notes-file <notes-with-SHA-256>` uploaded the
+  exact 22 staged files. A first invocation using an unquoted zsh variable
+  failed before creating any release (confirmed HTTP 404 for the tag release);
+  the retry with explicit glob expansion succeeded. Release ID `507459371`,
+  URL <https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0>, published
+  `2027-01-02T09:49:17Z`, `target_commitish: main`, `draft: false`,
+  `prerelease: true`, 22 assets; no stable `0.7.0` release exists. The release
+  body contains the workflow-format `## SHA-256` block with all 11 asset
+  sidecars.
+- **Downloaded-byte verification:** all 22 assets were downloaded from the
+  published release into a fresh directory; their SHA-256 hashes match the
+  staged reviewed bytes and all 11 sidecars exactly. Release API asset digests
+  match the manifest table above.
+- **Latest/installer check:** `GET /repos/immane/nxa/releases/latest` after
+  publication still resolves to `v0.6.1-beta` (`prerelease: false`, fixed-name
+  assets and sidecars present); the default curl/PowerShell installer remains
+  on `v0.6.1-beta` while `v0.7.0-beta.0` is an explicit prerelease/Homebrew
+  download, matching the release notes. The Vercel deploy hook was not
+  triggered manually.
+- **Homebrew:** tap `immane/homebrew-tap` commit
+  `2670fdecf95d04a3a878caf5666c35a263d0e6cf` publishes `Formula/nxa.rb`,
+  `Formula/nxa-runtime.rb` and updated README. On macOS 26.3.1 arm64:
+  `brew tap immane/tap`, `brew install immane/tap/nxa` and
+  `brew test immane/tap/nxa` passed (`nxa 0.7.0-beta.0`, valid config,
+  `Usage: nxa tui`); installing `nxa-runtime` while `nxa` was installed failed
+  with the expected conflict (exit 1); after uninstalling `nxa`,
+  `brew install immane/tap/nxa-runtime` and `brew test immane/tap/nxa-runtime`
+  passed (`nxa 0.7.0-beta.0`, valid config, `nxa tui: unavailable in this build`
+  exit 2); both formulae were then uninstalled. Logs: local
+  `dist/26m-final/logs/homebrew-install.log` and `tap-push.txt`.
+- **Automatic deployment and closure:** merging PR #225 on `main` triggered
+  GitHub Pages workflow run
+  [`53280532570`](https://github.com/immane/nxa/actions/runs/53280532570)
+  (`conclusion: success`) which deploys the static `website/`; CodeQL,
+  Dependency Graph, CI and Windows port workflows were also triggered. The
+  Vercel deploy hook was not triggered manually. M7 final audit result and
+  post-release docs merge are recorded below.
+
 ## Independent review (M5)
 
 Static, read-only review by **Claude Opus 5.5** through **Kiro CLI 3.14.0**
@@ -365,9 +427,34 @@ did not run commands/tests or independently hash binaries.
 - Logs retained locally as `dist/26m-final/logs/m5-review.md`,
   `m5-recheck.md` and `m5-recheck2.md` (ignored by Git).
 
+## Independent review (M7)
+
+Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
+3.14.0** (`--model claude-opus-5.5 --effort high --workspace-trust untrusted
+--trust-tools=fs_read,grep,glob --no-interactive`) on 2027-01-02.
+
+- Initial verdict: **PASS WITH CONDITIONS** with four documentation
+  corrections before merging the post-release docs commit: record M7 outcome
+  and addendum before merge; correct README/translation hero size from 1.38
+  MiB to 1.37 MiB; replace Task 27's stale `0.7.0` binary reference; remove
+  redundant Full-DMG feature wording.
+- Corrections applied in commit `c1e8c288` (child of post-release docs commit
+  `d91ed71f`).
+- Focused recheck verdict: **PASS** with no remaining required corrections.
+- Closure record: post-release docs `d91ed71f` and `c1e8c288` merge to `main`
+  via PR #226; the temporary `/Users/lam/.opencode/plan/26m-orchestration.md`
+  was deleted after final PASS and confirmed absent. Automatic website
+  deployment from the `main` merge is the successful GitHub Pages run
+  `53280532570` (`dist/26m-final/logs/pages-run.json`).
+- Logs: `dist/26m-final/logs/m7-review.md`, `m7-recheck.md` (saved from the
+  focused recheck).
+
 ## Review and publication status
 
 - **M5 independent review:** **PASS** (initial PASS WITH CONDITIONS resolved by
   focused recheck on 2027-01-02).
-- **M6 publication:** pending explicit authorization.
-- **M7 final audit and cleanup:** pending.
+- **M6 publication:** complete and verified on 2027-01-02 (prerelease, exact
+  22 bytes, Homebrew tap/install; see above).
+- **M7 final audit and cleanup:** **PASS** after focused recheck; post-release
+  docs closure PR #226 merged to `main`; temporary plan file deleted and
+  confirmed absent.
