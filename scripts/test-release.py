@@ -255,13 +255,17 @@ class HomebrewFormulaTests(unittest.TestCase):
                 minimal, "minimal", "immane/nxa", f"v{self.VERSION}")
             regular_text = homebrew_formula.render(
                 regular, "server-web-tui", "immane/nxa", f"v{self.VERSION}")
-        self.assertIn("class NxaMinimal < Formula", minimal_text)
-        self.assertIn("class NxaServerWebTui < Formula", regular_text)
+        self.assertIn("class NxaRuntime < Formula", minimal_text)
+        self.assertIn("class Nxa < Formula", regular_text)
         self.assertIn(f'url "https://github.com/immane/nxa/releases/download/v{self.VERSION}/'
                       f'nxa-{self.VERSION}-aarch64-apple-darwin-minimal.tar.gz"', minimal_text)
         self.assertIn(f'version "{self.VERSION}"', minimal_text)
         self.assertIn("depends_on arch: :arm64", minimal_text)
         self.assertIn("depends_on :macos", minimal_text)
+        self.assertIn('conflicts_with "nxa", because: "both formulas install the nxa executable"',
+                      minimal_text)
+        self.assertIn('conflicts_with "nxa-runtime", because: "both formulas install the nxa executable"',
+                      regular_text)
         self.assertIn('libexec.install "libexec/nxa"', minimal_text)
         self.assertIn('bin.install_symlink libexec/"nxa/nxa"', minimal_text)
         self.assertIn("unavailable in this build", minimal_text)

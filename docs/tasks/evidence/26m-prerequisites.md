@@ -14,14 +14,17 @@ verification builds from the dirty worktree, not release candidates.
   `target/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild`; Swift VFS
   overlay already present at `dist/26low.pRlpuX/swift-fresh-overlay/swiftc`.
 - `security find-identity -v -p codesigning` returned **0 valid identities**.
-  Developer ID is a stable-release prerequisite per operator policy, so stable
-  `0.7.0` publication and 26M closure are blocked until a Developer ID
-  certificate is available. Ad-hoc signing remains prerelease-only.
-- Linux runtime VM access was unavailable at the start of this pass (the prior
-  26L VM SSH connection had closed); Windows interactive/MXC host verification
-  is also not available in this environment. Linux package build and CLI
-  verification were performed in local `linux/amd64` Docker; final Linux VM and
-  Windows runtime checks remain open.
+  Developer ID is a stable-release prerequisite per operator policy, and the
+  operator decided on 2027-01-02 **not to publish a stable release now**, so
+  stable `0.7.0` publication and 26M closure remain deferred. Ad-hoc signing
+  remains prerelease-only.
+- Runtime verification used freshly supplied operator VM access (credentials
+  and host address are not stored in the repository); the VM was Ubuntu
+  26.04.1 LTS, kernel `7.0.0-56-generic`, x86_64, Python 3.14.4 with no `nxa`
+  user and no `bwrap` initially. An ordinary `nxa` user was created and
+  source/archive copies were placed under `/home/nxa`. Windows interactive/MXC
+  host verification is not available in this environment. Linux build and
+  verification results are below; Windows runtime checks remain open.
 - `kiro-cli` (Claude Opus 5.5 read-only reviewer) and `opencode` are installed;
   no 26M independent review has occurred yet.
 
@@ -43,8 +46,12 @@ Minimal and server+web+tui are measured without the floppy gate. Minimal is
 `session-tasks-internal` with `--no-default-features`; server+web+tui is
 `tui,web,session-tasks-internal`; Full is `tui,web,app,session-tasks-internal`
 with Container omitted. Windows Full keeps its existing `windows-beta`
-features and packaging. Homebrew tap repository and final formula tokens are
-still operator metadata to freeze.
+features and packaging. Operator Homebrew metadata (2027-01-02): repository
+`immane/homebrew-tap`, tap `immane/tap`, standard formula `nxa`
+(server+web+tui) and runtime formula `nxa-runtime` (minimal); both install
+executable `nxa` and declare a mutual conflict. A read-only
+`git ls-remote https://github.com/immane/homebrew-tap.git` at check time
+reported repository not found; the tap still needs creation/initial push.
 
 ## M2 — implementation changes
 
@@ -61,8 +68,10 @@ still operator metadata to freeze.
   allowed file list, per-file sizes/modes/SHA-256, host platform, extraction,
   executable permissions, macOS code signature and optional extraction.
 - `scripts/package-homebrew-formula.py`: generates macOS arm64 Homebrew
-  formulae from built archives; links `bin/nxa` to the signed payload under
-  `libexec/nxa` so the config helper remains beside the executable.
+  formulae from built archives (`nxa-runtime` for minimal, `nxa` for
+  server-web+tui; both install `nxa` and declare a mutual conflict); links
+  `bin/nxa` to the signed payload under `libexec/nxa` so the config helper
+  remains beside the executable.
 - `scripts/check-release-cli.py`: added `--variant minimal` disabled-TUI
   handling; server-web-tui/full keep the TUI dispatch checks.
 - `extensions/reference-host/variants.py`: optional `--server-web-tui` (+
@@ -113,6 +122,19 @@ published.
   (`minimal` and `server-web-tui`) and `variants.py` (`minimal` +
   `server-web-tui`).
 
+### macOS beta Full DMG (local, ad-hoc)
+
+- Built with `scripts/package-macos-dmg.sh` using the existing Swift overlay and
+  esbuild after the signing-identity change:
+  **1,443,238 B**, SHA-256
+  `0cca8879cda91541deb17d5ea62855c16bc918be7b8bffb432189bbaa7544b1f`
+  (31,322 B below the strict gate); payload `4,557,568 B`, SHA-256
+  `e9ae0b257013f8dca4bd3b4cd95f06bb34e79e4f02ee6c646e1a0a0122c9b8d4`;
+  `package-variant.txt` records `variant=full`, features
+  `tui,web,app,session-tasks-internal`, signing `-`.
+- `sh scripts/check-macos-dmg.sh` passed mounted/copied signature, CLI/TUI,
+  sessions and Server/Headless core workflow checks.
+
 ### Linux Docker beta archives (local `linux/amd64`, no signing)
 
 | Variant | Features | Archive bytes | Archive SHA-256 | Payload bytes | Payload SHA-256 |
@@ -123,19 +145,32 @@ published.
 - Built inside `rust:1.99-bookworm` (`linux/amd64`) with `cargo --offline`,
   `rustc 1.99.1`, profile `release-linux-package`, esbuild 0.28.2; manifest
   records `source_dirty: true` on the Linux source copy.
-- Verified in a second Linux container: `check-terminal-package.py` for both
-  variants, extraction/install to paths with spaces, `check-unix-sessions.py`,
-  `check-release-cli.py` for both variants and `variants.py` for minimal +
-  server-web-tui passed. No Linux VM sandbox/Unrestricted run was performed on
-  these new archives.
+- Verified in a second Linux container and on the Ubuntu 26.04 VM as ordinary
+  user `nxa` with no `bwrap` initially: `sha256sum --check`, `check-terminal-package.py`
+  for both variants, extraction/install to paths with spaces,
+  `check-unix-sessions.py`, `check-release-cli.py` for both variants and
+  `variants.py` for minimal + server-web-tui passed. `check-linux-unrestricted.py`
+  passed on both the server-web-tui and minimal payloads before installing any
+  sandbox helper.
+- After installing `bubblewrap 0.11.1` on the VM: `scripts/test-release.py`
+  passed 44 tests; `scripts/check-development-env.py` passed for both
+  server-web-tui and minimal payloads; `linux_release_tasks.py` passed
+  (`Linux task negotiation, collection, output and close cleanup: PASS`);
+  `core_workflow.py --multicall` passed Server and Headless workflows;
+  `check-linux-unrestricted.py` passed again after bwrap installation.
+- Logs: local `dist/26m-linux-vm/` (ignored): `no-bwrap-packages.log`,
+  `bwrap-suite.log`, `bwrap-suite2.log`.
 
 ## Open items / not claimed
 
 - Developer ID certificate, notarization/stapling policy and stable `0.7.0`
-  signing; no version bump or stable release yet.
-- Linux VM runtime/sandbox/Unrestricted verification on final new packages;
-  Windows native/CI build and interactive/MXC acceptance on new packages.
-- Homebrew tap repository, final formula tokens/URLs and actual tap install.
+  signing; operator decided not to publish a stable release now. No version
+  bump or stable release yet.
+- Windows native/CI build and interactive/MXC acceptance on new packages
+  (Linux Docker/VM results are recorded above).
+- Homebrew tap repository creation/initial push (read-only `git ls-remote`
+  reported `immane/homebrew-tap` not found), final release URLs and actual tap
+  install against generated `nxa.rb` / `nxa-runtime.rb` formula files.
 - macOS Full DMG/App rebuild at the final version; full 26-scenario matrix,
   compatibility/migration/capability/ownership documentation, release notes,
   independent Opus review, publish verification and 26M closure remain open.

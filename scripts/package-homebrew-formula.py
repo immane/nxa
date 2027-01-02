@@ -12,15 +12,17 @@ import tarfile
 DEFAULT_REPOSITORY = "immane/nxa"
 FORMULAS = {
     "minimal": {
-        "token": "nxa-minimal",
-        "desc": "Core CLI, headless and Server API for nxa",
+        "token": "nxa-runtime",
+        "desc": "Runtime CLI, headless and Server API for nxa",
+        "conflict": "nxa",
         "test": """    assert_match "nxa #{version}", shell_output("#{bin}/nxa --version")
     assert_match "Configuration is valid.", shell_output("#{bin}/nxa server --tools none --check-config")
     assert_match "unavailable in this build", shell_output("#{bin}/nxa tui 2>&1", 2)""",
     },
     "server-web-tui": {
-        "token": "nxa-server-web-tui",
+        "token": "nxa",
         "desc": "Terminal, embedded Web and Server for nxa",
+        "conflict": "nxa-runtime",
         "test": """    assert_match "nxa #{version}", shell_output("#{bin}/nxa --version")
     assert_match "Configuration is valid.", shell_output("#{bin}/nxa server --tools none --check-config")
     assert_match "Usage: nxa tui", shell_output("#{bin}/nxa tui --help")""",
@@ -86,6 +88,7 @@ def render(archive, variant, repository, tag, formula=None):
 
   depends_on arch: :arm64
   depends_on :macos
+  conflicts_with "{config['conflict']}", because: "both formulas install the nxa executable"
 
   def install
     libexec.install "libexec/nxa"

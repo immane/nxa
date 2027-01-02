@@ -173,10 +173,13 @@ archive and its manifest, checksums, signature and payload with
 minimal|server-web-tui [--extract-to EMPTY_DIR]`. Generate macOS Homebrew
 formulae after building the signed archives with
 `python3 scripts/package-homebrew-formula.py ARCHIVE --variant
-minimal|server-web-tui --tag vX.Y.Z --output FORMULA.rb`; the tap repository and
-formula tokens are release metadata. The archive layout installs the signed
-binary and config helper under `libexec/nxa`; the generated formula links
-`bin/nxa` to that payload so the helper stays beside the executable.
+minimal|server-web-tui --tag vX.Y.Z --output FORMULA.rb`. The tap repository is
+`immane/homebrew-tap`, tap name `immane/tap`, with formula `nxa` for
+server-web+tui and `nxa-runtime` for minimal; both install the executable `nxa`
+and conflict with each other. The tap repository and final release URLs are
+operator metadata. The archive layout installs the signed binary and config
+helper under `libexec/nxa`; the generated formula links `bin/nxa` to that
+payload so the helper stays beside the executable.
 The native archives and i686 WebVM package
 build with esbuild 0.28.2 minifying the embedded Web assets by default; the
 WebVM rootfs keeps the kernel-compatible gzip format (compressed
