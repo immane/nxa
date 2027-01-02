@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="標示 1.44 MB 的 nxa 軟碟" width="216" /><br />
   <strong>能裝進軟碟的程式碼代理程式。</strong><br />
-  一份 1.38 MiB 的 Mac 磁碟映像。五種執行方式。<br />
+  一份 1.37 MiB 的 Mac 磁碟映像。五種執行方式。<br />
   <sub>應用程式 · Web · 伺服器 · CLI · TUI</sub>
 </p>
 

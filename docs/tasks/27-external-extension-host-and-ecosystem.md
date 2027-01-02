@@ -60,8 +60,8 @@ applicable workflows on all three native platforms before starting Task 30.
 ## Tasks 30–32 — New extensions
 
 After Task 29, deliver three optional external packages. Run each
-specification's full acceptance suite against the unchanged `0.7.0` binary.
-Task 26 probes demonstrate feasibility only.
+specification's full acceptance suite against the unchanged published `v0.7.0-beta.0` binary (26M pinned
+digests). Task 26 probes demonstrate feasibility only.
 
 | Extension | Product acceptance |
 | --- | --- |

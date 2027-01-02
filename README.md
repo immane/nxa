@@ -23,7 +23,7 @@
 <p align="center">
   <img src="docs/icons/nxa-floppy.svg" alt="nxa floppy disk labeled 1.44 MB" width="216" /><br />
   <strong>A coding agent that fits on a floppy.</strong><br />
-  One 1.38 MiB Mac disk image. Five ways to run.<br />
+  One 1.37 MiB Mac disk image. Five ways to run.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

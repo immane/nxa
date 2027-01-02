@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="дискета nxa с надписью 1.44 MB" width="216" /><br />
   <strong>Агент для написания кода, который помещается на дискету.</strong><br />
-  Один образ диска для Mac размером 1.38 MiB. Пять способов запуска.<br />
+  Один образ диска для Mac размером 1.37 MiB. Пять способов запуска.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

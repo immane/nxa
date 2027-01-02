@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="disquette nxa étiquetée 1,44 Mo" width="216" /><br />
   <strong>Un agent de codage qui tient sur une disquette.</strong><br />
-  Une seule image disque Mac de 1,38 MiB. Cinq façons de l'utiliser.<br />
+  Une seule image disque Mac de 1,37 MiB. Cinq façons de l'utiliser.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

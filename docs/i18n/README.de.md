@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="nxa-Diskette mit der Beschriftung 1,44 MB" width="216" /><br />
   <strong>Ein Coding-Agent, der auf eine Diskette passt.</strong><br />
-  Ein Mac-Disk-Image mit 1,38 MiB. Fünf Arten zu starten.<br />
+  Ein Mac-Disk-Image mit 1,37 MiB. Fünf Arten zu starten.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

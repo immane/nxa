@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="1.44 MB と書かれた nxa のフロッピーディスク" width="216" /><br />
   <strong>フロッピーディスクに収まるコーディングエージェント。</strong><br />
-  1.38 MiB の Mac 向けディスクイメージ 1 つで、実行方法は 5 通り。<br />
+  1.37 MiB の Mac 向けディスクイメージ 1 つで、実行方法は 5 通り。<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="disquete nxa etiquetado 1.44 MB" width="216" /><br />
   <strong>Un agente de programación que cabe en un disquete.</strong><br />
-  Una imagen de disco para Mac de 1.38 MiB. Cinco formas de ejecutarlo.<br />
+  Una imagen de disco para Mac de 1.37 MiB. Cinco formas de ejecutarlo.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

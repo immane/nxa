@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="1.44 MB 라벨이 붙은 nxa 플로피 디스크" width="216" /><br />
   <strong>플로피 디스크에 들어가는 코딩 에이전트.</strong><br />
-  1.38 MiB Mac 디스크 이미지 하나로, 실행 방법은 다섯 가지.<br />
+  1.37 MiB Mac 디스크 이미지 하나로, 실행 방법은 다섯 가지.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 

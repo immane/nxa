@@ -4,8 +4,10 @@
 `v0.7.0-beta.0` is published as a GitHub prerelease with the exact 22 reviewed
 bytes, Homebrew formulae are published and installed/verified, and M5
 independent review is **PASS**. README/translation publication updates and
-Task 26 closure wording are recorded on the post-release documentation commit;
-M7 final audit remains pending. Final artifacts are the 22 files from release workflow build-only
+Task 26 closure wording are on post-release docs commit `d91ed71f`; M7 initial
+audit returned PASS WITH CONDITIONS and the four required documentation
+corrections have been applied, with focused recheck pending before the
+post-release docs PR merges to `main`. Final artifacts are the 22 files from release workflow build-only
 run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
 forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
 resolved the branch ref to source commit
@@ -20,8 +22,8 @@ and local implementation notes are in
 
 ## Freeze and build provenance
 
-- Version/tag: workspace `0.7.0-beta.0`, Python SDK `0.7.0b0`, intended tag
-  `v0.7.0-beta.0` (annotated tag, prerelease). No stable promotion.
+- Version/tag: workspace `0.7.0-beta.0`, Python SDK `0.7.0b0`, annotated tag
+  `v0.7.0-beta.0` (GitHub prerelease). No stable promotion.
 - Source revision for all 22 artifacts:
   `e0558d6a9f2fa04aa7be443dc423bdf3448c3183` on
   `fix/website-manual-provider-setup`, checked out cleanly by every job. The
@@ -109,7 +111,9 @@ The macOS DMG's mounted `Contents/Resources/nxa` size/hash matches
 4,508,400 bytes / `135bd1ea…`; `Info.plist` `CFBundleShortVersionString` is
 `0.7.0` and the multicall reports `nxa 0.7.0-beta.0`. The Full DMG payload is
 built by `scripts/package-macos-dmg.sh` with the default `tui,web,app` features
-plus `tui,web,app,session-tasks-internal`, `CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
+plus explicit `session-tasks-internal` (effective
+`tui,web,app,session-tasks-internal`; no `--no-default-features`),
+`CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
 and the size-oriented LLVM flags (no machine outliner, compact non-canonical
 unwind, no misched, basic regalloc, ext-tsp, inline threshold 5) targeting
 macOS 13; this is why the Full payload is smaller than the server-web-tui
@@ -274,9 +278,9 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
 - `Formula/nxa-runtime.rb`: `nxa-runtime` (minimal), SHA-256 `9ef1343547dda4f884f9f207513eaca9749592b8ab9229fc0f5d3b83da1ce6e6`.
 - Both require macOS arm64, install `libexec/nxa` and link `bin/nxa`, and
   declare a mutual conflict. `ruby -c` and `brew style` reported
-  **no offenses**. Tap `immane/homebrew-tap` (`immane/tap`) formula push and
-  actual `brew install immane/tap/nxa` / `nxa-runtime` verification are M6
-  post-publication steps because their URLs require published release assets.
+  **no offenses**. The tap push and actual `brew install immane/tap/nxa` /
+  `nxa-runtime` verification were completed as M6 post-publication steps (see
+  M6 publication verification below).
 
 ## M6 publication plan and execution record
 
@@ -394,8 +398,13 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   passed (`nxa 0.7.0-beta.0`, valid config, `nxa tui: unavailable in this build`
   exit 2); both formulae were then uninstalled. Logs: local
   `dist/26m-final/logs/homebrew-install.log` and `tap-push.txt`.
-- **M7 still required:** final independent audit of this published proof,
-  README/i18n/status updates, Task 26 closure and plan cleanup.
+- **Automatic deployment and closure:** merging PR #225 on `main` triggered
+  GitHub Pages workflow run
+  [`53280532570`](https://github.com/immane/nxa/actions/runs/53280532570)
+  (`conclusion: success`) which deploys the static `website/`; CodeQL,
+  Dependency Graph, CI and Windows port workflows were also triggered. The
+  Vercel deploy hook was not triggered manually. M7 final audit result and
+  post-release docs merge are recorded below.
 
 ## Independent review (M5)
 
@@ -419,11 +428,27 @@ did not run commands/tests or independently hash binaries.
 - Logs retained locally as `dist/26m-final/logs/m5-review.md`,
   `m5-recheck.md` and `m5-recheck2.md` (ignored by Git).
 
+## Independent review (M7)
+
+Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
+3.14.0** (`--model claude-opus-5.5 --effort high --workspace-trust untrusted
+--trust-tools=fs_read,grep,glob --no-interactive`) on 2027-01-02.
+
+- Initial verdict: **PASS WITH CONDITIONS** with four documentation
+  corrections before merging the post-release docs commit: record M7 outcome
+  and addendum before merge; correct README/translation hero size from 1.38
+  MiB to 1.37 MiB; replace Task 27's stale `0.7.0` binary reference; remove
+  redundant Full-DMG feature wording.
+- Corrections applied on the post-release docs branch (child of `d91ed71f`);
+  focused recheck result and final closure record are recorded after the
+  recheck and closure PR merge.
+- Logs: `dist/26m-final/logs/m7-review.md`, `m7-recheck.md`.
+
 ## Review and publication status
 
 - **M5 independent review:** **PASS** (initial PASS WITH CONDITIONS resolved by
   focused recheck on 2027-01-02).
 - **M6 publication:** complete and verified on 2027-01-02 (prerelease, exact
   22 bytes, Homebrew tap/install; see above).
-- **M7 final audit and cleanup:** pending final audit of the published proof,
-  README/i18n/status updates and Task 26 closure; plan cleanup follows PASS.
+- **M7 final audit and cleanup:** initial PASS WITH CONDITIONS; corrections
+  applied, focused recheck and post-release `main` merge/plan cleanup pending.

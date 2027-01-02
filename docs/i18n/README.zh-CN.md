@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="标有 1.44 MB 的 nxa 软盘" width="216" /><br />
   <strong>一张软盘就能装下的编码智能体。</strong><br />
-  一份 1.38 MiB 的 Mac 磁盘映像。五种运行方式。<br />
+  一份 1.37 MiB 的 Mac 磁盘映像。五种运行方式。<br />
   <sub>应用 · Web · 服务器 · CLI · TUI</sub>
 </p>
 
