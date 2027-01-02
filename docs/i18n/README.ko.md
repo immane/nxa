@@ -23,13 +23,13 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="1.44 MB 라벨이 붙은 nxa 플로피 디스크" width="216" /><br />
   <strong>플로피 디스크에 들어가는 코딩 에이전트.</strong><br />
-  1.39 MiB Mac 디스크 이미지 하나로, 실행 방법은 다섯 가지.<br />
+  1.38 MiB Mac 디스크 이미지 하나로, 실행 방법은 다섯 가지.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="라이선스: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.7.0--beta.0-orange.svg" alt="단계: 베타" /></a>
+  <a href="../tasks/26-final-core-boundary-and-freeze.md"><img src="https://img.shields.io/badge/Stage-0.7.0--beta.0-orange.svg" alt="단계: 베타" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -50,7 +50,7 @@
 
 nxa에 버그 추적을 요청하거나, 코드베이스를 설명하게 하거나, 변경을 적용하고 검사를 실행하게 하세요. 터미널에서는 **Tab**을 눌러 **Plan**과 **Build** 사이를 전환합니다. Web 클라이언트에서는 **Read only**를 선택해 편집이나 명령 없이 조사할 수 있습니다. 동일한 Rust 런타임이 두 인터페이스와 데스크톱 앱을 구동합니다.
 
-**[v0.6.0-beta가 릴리스되었습니다](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.5.4-beta.1에서 업그레이드해도 구성, 저장된 세션, 플러그인 권한이 유지됩니다.
+**[v0.6.1-beta가 최신 게시 릴리스입니다](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).** **0.7.0-beta.0** 계열은 Task 26에서 진행 중인 현재 베타/프리릴리스입니다. 동결된 코어와 확장 경계, 세 가지 로컬 권한 모드(Strict, Development, 운영자가 선택하는 Unrestricted), 그리고 0.7 베타 패키지 매트릭스를 추가합니다. 안정적인 `0.7.0` 릴리스는 계획되어 있지 않습니다. macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.6.0-beta에서 업그레이드해도 구성, 저장된 리비전 6 세션, 플러그인 권한이 유지됩니다.
 
 ## 실제 동작 보기
 
@@ -121,7 +121,7 @@ flowchart TB
 
 | 측정 항목 | 결과 |
 | --- | --- |
-| [Apple Silicon DMG, 게시된 v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어갑니다. |
+| [Task 26 Full DMG 베타 검증](../tasks/evidence/26m-prerequisites.md) | **1,443,238바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어가며, 엄격한 게이트보다 31,322바이트 아래입니다. 크기 게이트는 Full DMG에만 적용됩니다. |
 | [로컬 서버, 0.6.0-beta 후보 측정](../measurements.md#task-25-combined-macos-builds) | 7회 시작 중 실행부터 첫 헬스 체크 성공까지의 중앙값 **18.5 ms** · 유휴 RSS 중앙값 **7.53 MiB**. 모델 프로바이더는 구성되지 않았습니다. |
 | [웜 터미널 시작, M0 참조 빌드](../tasks/04-m0-gates.md) | Linux x86_64 **12.4 ms** · macOS arm64 **32.3 ms**. 호스트당 30회 실행에서 첫 입력 응답까지의 중앙값이며 모델 지연 시간은 제외합니다. |
 | 로컬 Playground VM에서 10턴 후 TUI + Headless | 비례 세트 크기(PSS) **3.35 MiB** · 합산 상주 세트 크기(RSS) **7.63 MiB**. |
@@ -182,16 +182,17 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 할 수 있는 일
 
-- **변경 사항 리뷰.** 프로젝트를 검색하고 파일 간 호출을 따라가며 샌드박스화된 명령으로 검사를 실행하세요. 편집하기 전에 nxa에 diff를 설명해 달라고 요청할 수 있습니다.
+- **변경 사항 리뷰.** 프로젝트를 검색하고 파일 간 호출을 따라가며 선택한 권한 모드(샌드박스화된 Development(기본값), Strict, 또는 외부 VM이 격리를 제공하는 환경을 위한 운영자 선택 Unrestricted)로 검사를 실행하세요. 편집하기 전에 nxa에 diff를 설명해 달라고 요청할 수 있습니다.
 - **모델 선택.** Free를 사용하거나 DeepSeek, OpenAI, Anthropic, OpenRouter 같은 프로바이더를 연결하거나 [로컬에서 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)를 실행하세요.
 - **실행 중에도 작업 계속.** Web과 데스크톱에서는 후속 요청을 대기열에 넣거나 다음 턴을 스티어링하거나 별도의 `/btw` 질문을 할 수 있습니다. 지원되는 로컬 프로젝트에서는 Helpers가 병렬로 탐색하거나 서로 다른 파일을 편집할 수 있습니다.
-- **백그라운드 명령 확인.** macOS 또는 Linux의 새 로컬 개발 세션에서는 Web 또는 패키지된 TUI에서 `/tasks`를 사용해 최근 출력을 읽거나 명령을 중지할 수 있습니다. 이 릴리스는 여러 명령이 한꺼번에 출력을 생성할 때 바이트가 누락될 수 있는 버그를 수정합니다.
-- **중단한 지점에서 이어서 하기.** macOS에서는 App에서 대화를 닫고 TUI에서 계속할 수 있습니다. 세션을 복원해도 도구 호출이 다시 재생되지 않습니다.
+- **백그라운드 명령 확인.** macOS 또는 Linux의 새 로컬 개발 세션에서는 Web 또는 패키지된 TUI에서 `/tasks`를 사용해 최근 출력을 읽거나 명령을 중지할 수 있습니다. v0.6.1-beta 계열은 여러 명령이 한꺼번에 출력을 생성할 때 바이트가 누락될 수 있는 버그를 수정했습니다.
+- **중단한 지점에서 이어서 하기.** macOS에서는 App에서 대화를 닫고 TUI에서 계속할 수 있습니다. Windows에서는 데스크톱, TUI, Headless, CLI 세션이 비공개 리비전 6 체크아웃 저장소를 공유합니다. 세션을 복원해도 도구 호출이 다시 재생되지 않습니다.
+- **애플리케이션 또는 독립 클라이언트 연결.** [Python, Rust, TypeScript SDK](../../extensions/README.md)는 운영자 베어러나 승인 채널을 받지 않고 범위 지정 권한 부여, 관찰, 영수증을 사용합니다. Task 26 peer-v2 계약과 참조 호스트는 Task 27 프로덕션 호스트까지 실험적으로 남아 있습니다. [확장](#확장)을 참조하세요.
 - **작업 자동화.** `nxa run "Explain HTTP 429"`로 [도구 없는 프롬프트](../../QUICKSTART.md#run-one-prompt-from-the-command-line)를 보내거나, [Python](../../extensions/sdk/python/README.md), [Rust](../../extensions/sdk/rust/README.md) 또는 [TypeScript](../../extensions/sdk/typescript/README.md)에서 Headless 세션을 구동하세요.
 
 ## 시작하기
 
-**macOS 또는 Linux에서 업그레이드하시나요?** 먼저 [릴리스 노트](../releases/v0.6.0-beta.md)를 읽으세요. 아래 설치 프로그램은 `v0.6.0-beta`를 가져오며 v0.5.4-beta.1의 구성, 저장된 세션, 플러그인 권한을 유지합니다. v0.5.2-beta.4 또는 그 이전 버전에서 업그레이드하는 경우 먼저 [업그레이드 안내](../releases/v0.5.2-beta.1.md)를 읽으세요. 별도 마이그레이션 스크립트는 macOS 전용이었으며 이후 제거되었습니다. 세션 저장 형식이 리비전 5 이하라면 [기존 데이터를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 이전 스냅샷 가져오기나 변환은 지원하지 않습니다.
+**업그레이드하시나요?** [v0.6.1-beta 릴리스 노트](../releases/v0.6.1-beta.md)(최신 게시 릴리스)를 읽으세요. 기존 리비전 6 세션, 구성, 플러그인 권한은 v0.6.0-beta에서 호환됩니다. 오래되었거나 혼합된, 또는 `.migration.json`으로 표시된 세션 저장소는 수정 없이 거부됩니다. [기존 저장소를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 현재 저장소는 이전 스냅샷을 가져오거나 변환하지 않으며, 거부해도 기존 파일은 그대로 유지됩니다. 0.7 베타 계열은 프리릴리스로 남아 있으며, Task 26의 추출 및 마이그레이션 기록은 베타 릴리스를 위해 최종화 중입니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
@@ -205,40 +206,44 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-macOS와 Linux에서 설치 프로그램은 `nxa`를 `~/.local/bin`에 설치합니다. TUI를 시작하기 전에 서버의 프로젝트 카탈로그에 프로젝트 폴더를 등록하거나 [`tui.json`에서 기본 워크스페이스를 매핑](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)하세요. TUI가 공유 기록을 열려면 이 매핑이 필요합니다.
+설치 프로그램은 최신 게시 터미널 에셋(현재 `v0.6.1-beta`)을 가져오고 SHA-256 체크섬을 검증합니다. macOS와 Linux에서 설치 프로그램은 `nxa`를 `~/.local/bin`에 설치합니다. TUI를 시작하기 전에 서버의 프로젝트 카탈로그에 프로젝트 폴더를 등록하거나 [`tui.json`에서 기본 워크스페이스를 매핑](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)하세요. TUI가 공유 기록을 열려면 이 매핑이 필요합니다.
 
-프로젝트에서 `nxa`를 실행하고 **Free (Auto)**를 선택하거나 프로바이더에 연결한 다음, *“이 프로젝트가 어떻게 시작되는지 추적하고 테스트를 추가할 위치를 알려 줘.”*를 시도해 보세요. 프로바이더를 추가하려면 `:connect` 또는 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. macOS와 Linux에서는 `nxa sessions list`로 저장된 세션을 볼 수 있습니다.
+프로젝트에서 `nxa`를 실행하고 **Free (Auto)**를 선택하거나 프로바이더에 연결한 다음, *“이 프로젝트가 어떻게 시작되는지 추적하고 테스트를 추가할 위치를 알려 줘.”*를 시도해 보세요. 프로바이더를 추가하려면 `:connect` 또는 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. `nxa sessions list`로 저장된 세션을 볼 수 있습니다(Windows에서는 `.\nxa-cli.exe sessions list --project <checkout> --json`을 사용하세요). Windows에서는 TUI와 데스크톱이 비공개 리비전 6 체크아웃 저장소를 사용합니다. 오래되었거나, 혼합되었거나, 지원되지 않는 스냅샷 레이아웃은 수정 없이 거부되며 백업 후 초기화할 수 있습니다.
 
 [설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal) ·
 [소스에서 빌드](../../QUICKSTART.md#start-from-source)
 
-### 데스크톱 및 수동 다운로드
+### 패키지 및 수동 다운로드
 
-[GitHub Releases](https://github.com/immane/nxa/releases)에서 아래 패키지를 선택하세요.
-각 패키지에는 터미널, 내장 Web 클라이언트가 포함된 서버, Headless가 들어 있습니다.
+`0.7` 베타 패키지 매트릭스는 전체 데스크톱 App, server+web+tui 터미널/브라우저 패키지, minimal CLI/headless/Server API 패키지를 구분합니다. 엄격한 `< 1,474,560`바이트 플로피 게이트는 macOS Full DMG에만 적용되며, minimal과 server+web+tui는 게이트 없이 측정됩니다. `0.7.0-beta.0` 아티팩트와 Homebrew formula는 Task 26M에서 최종화 중이며, 최신 게시 릴리스는 `v0.6.1-beta`로 남아 있습니다.
 
-| 플랫폼 | 다운로드 | 시작 |
-| --- | --- | --- |
-| macOS, Apple Silicon | `.dmg` | `nxa.app`을 Applications 폴더로 드래그하세요. 터미널에서 사용하려면 `/Applications/nxa.app/Contents/Resources/nxa tui`를 실행하세요. |
-| Linux, x86_64 | `.tar.gz` | 압축을 푼 `nxa-…` 디렉터리에서 `python3 install.py "$HOME/.local/bin"`을 실행하세요. 매핑한 프로젝트 폴더에서 `nxa tui`를 시작하세요. |
-| Windows 11, x64 | `.zip` | ZIP 전체를 압축 해제하세요. PowerShell에서 `.\nxa-cli.exe tui`를 실행하거나, [WebView2 및 MXC](../../packaging/windows/README.md)를 갖춘 데스크톱 베타용 `nxa.exe`를 여세요. |
+| 플랫폼 | 패키지 | 내용 | 시작 |
+| --- | --- | --- | --- |
+| macOS, Apple Silicon | **Full** `.dmg` | App, 내장 Web, Server, TUI, CLI 및 Headless | `nxa.app`을 Applications로 드래그하세요. 터미널에서 사용하려면 `/Applications/nxa.app/Contents/Resources/nxa tui`를 실행하세요. |
+| macOS, Apple Silicon | **server+web+tui** `.tar.gz` / Homebrew `nxa` | CLI, Headless, Server, 내장 Web, TUI. 데스크톱 App 없음 | 압축을 풀고 `python3 install.py "$HOME/.local/bin"`을 실행하세요. [tap](https://github.com/immane/homebrew-tap)에서: `brew install immane/tap/nxa`. |
+| macOS, Apple Silicon | **minimal** `.tar.gz` / Homebrew `nxa-runtime` | CLI, `headless --stdio`, Server API. TUI/Web/App 비활성화 | 압축을 풀고 `python3 install.py "$HOME/.local/bin"`을 실행하세요. [tap](https://github.com/immane/homebrew-tap)에서: `brew install immane/tap/nxa-runtime`. |
+| Linux, x86_64 | **minimal** / **server+web+tui** `.tar.gz` | 데스크톱 App 없이 동일한 minimal 및 server+web+tui 구분 | 압축을 풀고 `python3 install.py "$HOME/.local/bin"`을 실행하세요. 터미널 또는 Server용으로 `nxa`를 시작하세요. |
+| Windows 11, x64 | **minimal** `.tar.gz` | CLI, Headless, Server API(`nxa-cli.exe`) | 압축을 풀고 CLI/Headless/Server용으로 `.\nxa-cli.exe`를 실행하세요. TUI/Web/App은 비활성화됩니다. |
+| Windows 11, x64 | **Full** `.zip` | 데스크톱 App(`nxa.exe`) 및 WebView2/MXC가 포함된 콘솔/백엔드(`nxa-cli.exe`) | ZIP의 압축을 풀고 `.\nxa-cli.exe tui`를 실행하거나 데스크톱 베타용 `nxa.exe`를 여세요. |
+| i686 WebVM | `nxa-i686-linux-musl` | 브라우저 게스트 바이너리. Task 26으로 변경되지 않음 | [Playground](#playground-사용해-보기)에서 사용. 네이티브 설치 없음. |
 
-**Windows 베타:** 새로 설치한 경우 터미널을 사용하세요. 데스크톱 런처는 WebView2와 검증된 MXC 구성 요소가 필요합니다. 고정된 MXC 다운로드는 아직 게시되지 않았습니다. 터미널은 MXC 없이 실행됩니다.
+Homebrew formula `nxa`와 `nxa-runtime`은 모두 실행 파일 `nxa`를 설치하고 상호 충돌을 선언하므로 하나만 설치하세요. Windows 베타 데스크톱 런처에는 WebView2와 별도로 게시된 고정 버전의 [MXC 구성 요소](../../packaging/windows/README.md)(`mxc-component-v1.1.0`)가 필요합니다. 터미널은 MXC 없이 실행됩니다.
 
 ### 로컬에서 Web 클라이언트 실행
 
-`nxa server`(Windows ZIP에서는 `.\nxa-cli.exe server`)를 실행하고 [http://127.0.0.1:8471/](http://127.0.0.1:8471/)을 열어 인터페이스를 살펴보세요. 서버에는 Web 클라이언트가 포함되어 있습니다. 기본적으로 워크스페이스 도구는 꺼져 있습니다.
+`nxa server`(Windows ZIP에서는 `.\nxa-cli.exe server`)를 실행하고 [http://127.0.0.1:8471/](http://127.0.0.1:8471/)을 열어 인터페이스를 살펴보세요. 서버에는 Web 클라이언트가 포함되어 있습니다. 기본적으로 워크스페이스 도구와 프로젝트 카탈로그는 꺼져 있습니다(`--tools none`). 제거된 `--tools fake`는 `--tools none`을 사용하라는 안내와 함께 거부됩니다. macOS와 Linux에서 `--tools real`을 사용하면 로컬 도구는 기본적으로 Development이며 `--permission-mode strict|development|unrestricted`를 받습니다. Unrestricted는 운영자만 선택할 수 있으며, 샌드박스가 없는 경우 Strict 또는 Development에서 네이티브 실행으로 폴백하지 않습니다. Linux와 macOS에서 `--tools real`과 필수 인증 토큰으로 시작된 독립 실행형 `nxa server`는 도구 루트가 선택되지 않은 경우 현재 디렉터리 대신 `~/nxa-workspace`를 기본 워크스페이스로 생성하거나 재사용합니다. 명시적 `--tools-root`는 `defaults.launch.tools_root`를 재정의하며, 사용할 수 없는 명시적 루트는 폴백 없이 시작을 실패시킵니다. 현재 디렉터리가 필요한 호출자는 `--tools-root "$PWD"`를 전달해야 합니다. TUI/Headless, WebVM, 컨테이너 명시적 권한 부여, 독립 실행형 Windows 베타는 기존 제약을 유지합니다. 데스크톱 앱은 선택한 시작 디렉터리를 재사용합니다. 이 기본 워크스페이스 동작은 0.7 베타 계열의 일부이며 아직 게시된 릴리스에는 포함되지 않았습니다.
 
-**Free (Auto)**를 포함해 대화하려면 `NXA_SERVER_TOKEN`을 무작위 64자리 16진수 토큰으로 설정하세요. `nxa server --auth-token-env NXA_SERVER_TOKEN` 명령으로 시작하고 **Settings**에서 동일한 토큰을 입력하세요. 이는 모델 프로바이더가 아니라 로컬 서버에 브라우저를 인증합니다. 프로젝트 도구와 권한은 [Web 설정](../design/14-web-client.md)을 참조하세요.
+**Free (Auto)**를 포함해 대화하려면 `NXA_SERVER_TOKEN`을 무작위 64자리 16진수 토큰으로 설정하세요. `nxa server --auth-token-env NXA_SERVER_TOKEN` 명령으로 시작하고 **Settings**에서 동일한 토큰을 입력하세요. 이는 모델 프로바이더가 아니라 로컬 서버에 브라우저를 인증합니다. 구성된 모델이 있으면 클라이언트는 실제 워크스페이스를 직접 엽니다. 구성된 모델이 없으면 동의 게이트가 적용된 Free (Auto)를 계속 사용할 수 있는 상태에서 프로바이더 설정을 열며, 시뮬레이션된 대화를 시작하지 않습니다. 프로젝트 도구와 권한은 [Web 설정](../design/14-web-client.md)을 참조하세요.
 
 ## 아키텍처
 
-패키지화된 터미널은 stdio를 통해 비공개 Headless 자식 프로세스와 통신합니다. 브라우저와 데스크톱 앱은 루프백 HTTP/SSE 서버를 사용합니다. 두 경로 모두 `nxa-bootstrap`을 사용해 동일한 런타임을 조립하며, 이 런타임이 실행, 정책, 취소를 소유합니다. [전송 계층이 하나의 엔진을 공유하는 방식](../tasks/17-shared-engine-bootstrap.md)
+패키지화된 터미널은 stdio를 통해 비공개 Headless 자식 프로세스와 통신합니다. 브라우저와 데스크톱 앱은 루프백 HTTP/SSE 서버를 사용합니다. 두 경로 모두 `nxa-bootstrap`을 사용해 동일한 런타임을 조립하며, 이 런타임이 실행, 어드미션, 권한, 인간 승인, 자격 증명, 워크스페이스 격리, 예산, 취소, 내구성 있는 일관성을 소유합니다. 런타임은 확장 레지스트리가 아니라 인증된 피어와 범위 지정 요청을 인식하며, 외부 피어는 운영자 베어러, 인간 승인 채널 또는 무제한 비공개 파이프를 절대 받지 않습니다. [전송 계층이 하나의 엔진을 공유하는 방식](../tasks/17-shared-engine-bootstrap.md) · [Task 26 확장 경계](../tasks/26-final-core-boundary-and-freeze.md)
 
 ```mermaid
 flowchart TB
     TUI["TUI<br/>터미널 표시"]
     Web["Web / 데스크톱 앱<br/>브라우저 또는 시스템 웹뷰"]
+    CLI["CLI / 원샷"]
 
     subgraph Transports["전송 어댑터"]
         Headless["Headless stdio 어댑터<br/>비공개 파이프 + nxa-wire 프레임"]
@@ -247,46 +252,51 @@ flowchart TB
 
     Bootstrap["nxa-bootstrap<br/>구성, 자격 증명, 도구, 정책, 저장소"]
     Core["도메인 코어<br/>타입, 전이, 계약"]
-    Runtime["에이전트 런타임<br/>정책, 수명 주기, 취소"]
+    Runtime["에이전트 런타임<br/>어드미션, 실행, 예산, 취소"]
+    Modes["실행 정책<br/>Development 샌드박스 · Strict 승인<br/>운영자 전용 Unrestricted(외부 VM)"]
     Context["컨텍스트 엔진: nxa-context<br/>추정, 안전한 축소, 메모리 투영"]
     Provider["프로바이더 어댑터<br/>프로토콜 및 직접/릴레이 라우팅"]
     Tools["도구 실행 어댑터"]
-    Container["컨테이너 환경 크레이트<br/>게이트웨이, 워커, 할당, 수명 주기"]
+    Container["컨테이너 환경 크레이트<br/>명시적 기능 빌드<br/>0.7 베타 기본 패키지에서 제외"]
     Store["nxa-session<br/>TUI 기본값, 서버 옵트인"]
     Builtin["내장 Rust 코딩 도구"]
     Bridge["명령 플러그인 어댑터<br/>매니페스트 + 샌드박스화된 런타임"]
     Plugins["사용자 설치 로컬 명령<br/>검사, LSP, MCP 브리지"]
-    App["선택적 애플리케이션 호스트 / SDK<br/>Python · Rust · TypeScript"]
-    Extension["nxa-extensions<br/>범위 지정 권한 부여, 영수증, 관찰, 프로토콜"]
+    Client["SDK / 독립 클라이언트 / 참조 피어<br/>Python · Rust · TypeScript · 테스트 호스트"]
+    Boundary["nxa-extensions 경계<br/>범위 지정 권한 부여, 관찰, 콜백, 영수증<br/>베어러, 승인 채널, 무제한 파이프 없음"]
 
     TUI <-->|명령 / 이벤트| Headless
+    CLI -->|원샷| Bootstrap
     TUI -. "인프로세스 개발 백엔드" .-> Bootstrap
     Web <-->|HTTP + SSE| Server
     Headless --> Bootstrap
     Server --> Bootstrap
     Bootstrap -->|세션 조립| Runtime
-    Bootstrap -. "옵트인 컨테이너 구성" .-> Container
+    Bootstrap -. "명시적 컨테이너 구성" .-> Container
     Bootstrap -->|"선택된 저장소 열기"| Store
     Core --- Runtime
     Runtime --> Context
     Context --> Core
+    Runtime --> Modes
+    Modes --> Tools
     Runtime <-->|프로바이더 포트| Provider
-    Runtime <-->|도구 포트| Tools
+    Runtime <-->|"도구 포트 + 디스패치/전달 검사"| Tools
     Container -. "파일 및 명령 실행기" .-> Tools
     Runtime <-->|저장소 포트| Store
     Tools -->|직접 호출| Builtin
     Tools --> Bridge
     Bridge -->|"제한된 argv 또는 stdin"| Plugins
-    App -. "비공개 stdio 자식 프로세스 + SDK" .-> Headless
-    App -. "범위 지정 HTTP/SSE" .-> Server
-    Server -. "호스트 설치 어댑터<br/>기본적으로 비활성화" .-> Extension
-    Extension -.-> Core
+    Client -. "비공개 stdio 자식 프로세스 + SDK" .-> Headless
+    Client -. "범위 지정 HTTP/SSE(옵트인)" .-> Server
+    Client -. "peer-v2 Unix 전송 검사" .-> Boundary
+    Server -. "호스트 설치 어댑터<br/>기본적으로 비활성화" .-> Boundary
+    Boundary -. "범위 지정 호스트 작업<br/>디스패치/전달 시 재검사" .-> Runtime
 ```
 
 <details>
 <summary>컨테이너 토폴로지</summary>
 
-로컬 실행이 기본입니다. macOS 및 Linux 패키지에는 Docker를 명시적으로 선택하는 프로젝트를 위한 컨테이너 백엔드가 포함되어 있습니다. 다이어그램은 이 통합 경로를 보여 줍니다. [실험적인 컴패니언](../../extensions/apps/container/README.md#local-container-backend-companion)에는 일치하는 호스트 빌드와 명시적 백엔드 경로가 필요합니다. 해당 백엔드를 사용할 수 없으면 nxa는 명령을 로컬에서 실행하지 않고 중지합니다.
+로컬 실행이 기본입니다. 기본 `0.7` 베타 패키지는 Container 기능을 제외합니다. 명시적 소스 빌드에서는 여전히 `container`를 활성화할 수 있으며, 지원되는 배포는 Task 29에서 복원할 계획입니다. 다이어그램은 이 통합된 명시적 빌드 경로를 보여 줍니다. [실험적인 컴패니언](../../extensions/apps/container/README.md#local-container-backend-companion)에는 일치하는 호스트 빌드와 명시적 백엔드 경로가 필요합니다. 해당 백엔드를 사용할 수 없으면 nxa는 명령을 로컬에서 실행하지 않고 중지합니다.
 
 ```mermaid
 flowchart LR
@@ -325,9 +335,11 @@ sequenceDiagram
     participant Runtime
     participant Provider
     participant Tool
+    participant Peer as 선택적 피어 / 확장
     participant Store as 세션 저장소
 
     UI->>Runtime: 작업 제출
+    Runtime->>Runtime: 실효 권한 모드 및 프로필 확인
     Runtime-->>UI: RunStarted
 
     loop 제한 내 모델/도구 주기
@@ -340,7 +352,11 @@ sequenceDiagram
 
         opt 턴 완료 시 도구 요청
             loop 선언된 순서대로 각 호출 처리
-                Runtime->>Runtime: 검증 및 권한 부여
+                Runtime->>Runtime: 모드, 범위, 권한 및 디스패치 검증
+                opt 외부 결정 프로바이더 구성됨
+                    Runtime-->>Peer: 범위 지정 요청 또는 관찰
+                    Peer-->>Runtime: 형식화된 응답, 거부 또는 거절
+                end
                 opt 승인 필요
                     Runtime-->>UI: ApprovalRequired
                     UI->>Runtime: 정확한 호출 승인
@@ -349,6 +365,7 @@ sequenceDiagram
                     Runtime->>Store: 작업 의도 기록
                     Store-->>Runtime: 내구성 확인
                 end
+                Runtime->>Runtime: 전달 시 권한 재검사
                 Runtime->>Tool: 범위 지정 호출 실행
                 Tool-->>Runtime: 결과 및 효과 상태
                 Runtime->>Store: 턴 및 결과 기록
@@ -366,17 +383,19 @@ sequenceDiagram
 
 ### 확장
 
-- **nxa에 도구 추가.** Web 또는 데스크톱의 **Settings → Plugins**에서 로컬 명령 매니페스트를 가져오세요. [선택적 플러그인](../../plugins/README.md)은 Git 리뷰, 프로젝트 검사, 문서 조회, LSP 탐색, 선택한 stdio MCP 도구로의 브리지를 추가합니다. [플러그인 가이드](../design/04-tool-plugins.md)
-- **nxa를 중심으로 애플리케이션 구축.** [Python, Rust, TypeScript SDK](../../extensions/README.md)는 동일한 [프로토콜](../../extensions/protocol/)를 사용합니다. 비공개 Headless 자식 프로세스를 시작하거나 [범위 지정 HTTP/SSE 제어](../contracts/07-extension-control.md)를 명시적으로 활성화한 신뢰할 수 있는 호스트에 연결하세요. 호스트는 자격 증명, 권한, 승인에 대한 제어권을 유지합니다.
+- **nxa에 도구 추가.** Web 또는 데스크톱의 **Settings → Plugins**에서 로컬 명령 매니페스트를 가져오세요. [선택적 플러그인](../../plugins/README.md)은 Git 리뷰, 프로젝트 검사, 문서 조회, LSP 탐색, 선택한 stdio MCP 도구로의 브리지를 추가합니다. 각 호출은 실효 권한 모드와 정확한 호출 승인 정책을 따릅니다. [플러그인 가이드](../design/04-tool-plugins.md)
+- **nxa를 중심으로 애플리케이션 구축.** [Python, Rust, TypeScript SDK](../../extensions/README.md)는 비공개 Headless 자식 프로세스 세션과 옵트인 [범위 지정 HTTP/SSE 제어](../contracts/07-extension-control.md)에 공유 [프로토콜](../../extensions/protocol/)을 사용합니다. 신뢰할 수 있는 호스트는 범위 지정 권한 부여, 관찰, 콜백, 영수증을 적용하며 운영자 베어러, 자격 증명, 권한, 인간 승인 채널을 보유합니다. Task 26은 peer-v2 협상 계약([계약](../contracts/08-peer-negotiation.md), [스키마](../../extensions/protocol/peer-v2.schema.json))과 최소한의 아웃오브프로세스 [참조 호스트](../../extensions/reference-host/README.md)가 실행하는 실험적 Unix 전송 검사(`nxa headless --peer-stdio` / `nxa server --peer-runtime`)를 추가합니다. 이는 테스트 호스트이며 Task 27 프로덕션 호스트가 아닙니다. 코어는 확장 레지스트리가 아니라 인증된 범위 지정 피어를 인식하며, 무제한 비공개 파이프를 절대 노출하지 않습니다.
 - **독립 실행형 앱 사용해 보기.** [Goal](../../extensions/apps/goal/README.md)은 모델이 테스트를 선택하도록 요청하고 해당 선택이 지정된 레이블을 모두 포함하는지 검증합니다. 테스트는 실행하지 않습니다. 실험적인 [Goal 1.0.0 패키지](../../extensions/apps/goal/README.md#independent-local-distribution-experimental)는 nxa와 독립적으로 설치하거나 롤백할 수 있습니다. macOS 또는 Linux에서 Node.js 22.18.0 이상이 필요합니다.
+
+애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. 기본 `0.7` 베타 패키지는 Container를 제외하고 프로덕션 Extension Host를 포함하지 않습니다. [Task 27](../tasks/27-external-extension-host-and-ecosystem.md)이 프로덕션 호스트와 패키지를 제공하고, [Task 29](../tasks/29-external-feature-parity.md)가 외부화된 자사 기능을 복원합니다.
 
 ## 안전과 신뢰
 
-서버는 루프백에 바인딩됩니다. 구성된 프로바이더와 실제 도구에는 인증이 필요합니다. 로컬 명령 실행에는 OS 샌드박스가 필요합니다. 변경과 명령을 확인하려면 `--strict-tools`를 사용하세요. 도구 네트워킹은 기본적으로 켜져 있으며 프로바이더 접근과 독립적으로 비활성화할 수 있습니다. 취소는 변경 사항을 되돌리지 않습니다. 컨테이너 실행은 실험적입니다. [보안](../../SECURITY.md) · [보안 설계](../design/06-security.md)
+서버는 루프백에 바인딩됩니다. 구성된 프로바이더와 실제 도구에는 인증이 필요합니다. 로컬 명령은 선택한 권한 모드를 따릅니다. Development는 필수 OS 샌드박스(macOS에서는 `sandbox-exec`, Linux에서는 `bwrap`)를 사용하며 범위 밖 파일 접근 전에 확인합니다. Strict는 변경과 명령에 호출별 확인을 추가합니다. Unrestricted는 외부 VM이 격리를 제공하는 환경을 위한 운영자 전용 네이티브 실행입니다. 샌드박스 지원이 없거나 모드를 사용할 수 없으면 페일 클로즈하며, 제한된 모드를 Unrestricted로 다운그레이드하지 않습니다. 도구 네트워킹은 기본적으로 켜져 있으며 프로바이더 접근과 독립적으로 비활성화할 수 있습니다. 취소는 변경 사항을 되돌리지 않습니다. 외부 피어와 확장은 인증되고 범위가 지정되며 옵트인이고, 운영자 베어러, 승인 채널 또는 무제한 비공개 파이프를 절대 받지 않습니다. 기본 `0.7` 베타 패키지는 Container를 제외하며, 명시적 Container 빌드는 실험적으로 남아 있습니다. [보안](../../SECURITY.md) · [보안 설계](../design/06-security.md)
 
 ## 프로젝트 상태
 
-**v0.7.0-beta.0.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 릴리스 기록](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+**0.7.0-beta.0.** `0.7` 계열은 베타/프리릴리스로 남아 있으며, Task 26은 안정적인 `0.7.0` 릴리스를 계획하지 않습니다. Task 26은 26A–26L을 완료했고, 26M 동결, 최종 패키징, 베타 릴리스는 진행 중입니다. 이 계열은 로컬 권한 모델(Strict, Development, 운영자 선택 Unrestricted), 참조 호스트를 갖춘 코어/확장 경계 및 peer-v2 계약, 그리고 0.7 베타 패키지 매트릭스(macOS Full DMG와 `immane/tap`의 Homebrew formula가 있는 minimal/server+web+tui 패키지, Linux minimal/server+web+tui `.tar.gz`, Windows minimal `.tar.gz`와 Full 포터블 ZIP, 변경 없는 i686 WebVM. Container는 Task 29까지 기본 패키지에서 제외)를 동결합니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. 프로덕션 호스트와 자사 패키지는 Task 27 이후에 속합니다. [Task 26 상태](../tasks/26-final-core-boundary-and-freeze.md), [사전 요구 사항 및 로컬 검증](../tasks/evidence/26m-prerequisites.md), [최신 게시 릴리스 노트](../releases/v0.6.1-beta.md), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
 
 ### 테스트와 증거
 
