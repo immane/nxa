@@ -38,6 +38,7 @@ package = load("package-release")
 installer = load("install-release")
 macos_repack = load("repack-macos-dmg")
 macos_icns = load("optimize-macos-icns")
+homebrew_formula = load("package-homebrew-formula")
 mxc = load("package-windows-mxc")
 windows_package = load("package-windows", SCRIPTS.parent / "packaging/windows/package.py")
 with patch.dict(sys.modules, {"package": windows_package}):
@@ -222,6 +223,60 @@ class MacosIcnsTests(unittest.TestCase):
         ]:
             with self.assertRaises(macos_icns.Error):
                 macos_icns.optimize(icns, source_icon)
+
+
+class HomebrewFormulaTests(unittest.TestCase):
+    VERSION = "1.0.0-beta.1"
+
+    def archive(self, root, variant):
+        name = f"nxa-{self.VERSION}-aarch64-apple-darwin-{variant}"
+        archive = root / f"{name}.tar.gz"
+        manifest = {
+            "schema": "nxa.release/3",
+            "version": self.VERSION,
+            "target": "aarch64-apple-darwin",
+            "variant": variant,
+        }
+        with tarfile.open(archive, "w:gz") as package:
+            data = json.dumps(manifest).encode()
+            entry = tarfile.TarInfo(f"{name}/manifest.json")
+            entry.size = len(data)
+            package.addfile(entry, io.BytesIO(data))
+        archive.with_suffix(".gz.sha256").write_text(
+            f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        return archive
+
+    def test_renders_minimal_and_server_web_tui_formulae(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            minimal = self.archive(root, "minimal")
+            regular = self.archive(root, "server-web-tui")
+            minimal_text = homebrew_formula.render(
+                minimal, "minimal", "immane/nxa", f"v{self.VERSION}")
+            regular_text = homebrew_formula.render(
+                regular, "server-web-tui", "immane/nxa", f"v{self.VERSION}")
+        self.assertIn("class NxaMinimal < Formula", minimal_text)
+        self.assertIn("class NxaServerWebTui < Formula", regular_text)
+        self.assertIn(f'url "https://github.com/immane/nxa/releases/download/v{self.VERSION}/'
+                      f'nxa-{self.VERSION}-aarch64-apple-darwin-minimal.tar.gz"', minimal_text)
+        self.assertIn(f'version "{self.VERSION}"', minimal_text)
+        self.assertIn("depends_on arch: :arm64", minimal_text)
+        self.assertIn("depends_on :macos", minimal_text)
+        self.assertIn('libexec.install "libexec/nxa"', minimal_text)
+        self.assertIn('bin.install_symlink libexec/"nxa/nxa"', minimal_text)
+        self.assertIn("unavailable in this build", minimal_text)
+        self.assertIn("Usage: nxa tui", regular_text)
+        self.assertNotIn("unavailable in this build", regular_text)
+
+    def test_rejects_wrong_variant_or_sidecar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = self.archive(root, "minimal")
+            with self.assertRaisesRegex(ValueError, "variant"):
+                homebrew_formula.render(archive, "server-web-tui", "immane/nxa", "v1.0.0")
+            archive.with_suffix(".gz.sha256").write_text("bad  " + archive.name + "\n")
+            with self.assertRaisesRegex(ValueError, "sidecar"):
+                homebrew_formula.render(archive, "minimal", "immane/nxa", "v1.0.0")
 
 
 class WindowsMxcPackageTests(unittest.TestCase):
@@ -431,6 +486,91 @@ class WindowsPortablePackageTests(unittest.TestCase):
         self.assertEqual(manifest["build"]["webview2_sdk"]["sha256"], hashlib.sha256(raw).hexdigest())
         self.assertEqual(manifest["build_revision"], expected_revision)
 
+    def test_minimal_tar_archive_layout_and_checksum(self):
+        build_inputs = {"cli_features": ["session-tasks-internal"], "static_crt": True}
+        archive = windows_package.create_minimal_archive(
+            self.root, self.stage / "nxa-cli.exe", self.root / "minimal", self.REVISION,
+            build_inputs=build_inputs)
+        self.assertEqual(archive.name,
+                         "nxa-1.0.0-beta.1-x86_64-pc-windows-msvc-minimal.tar.gz")
+        prefix = archive.name.removesuffix(".tar.gz") + "/"
+        expected = {"nxa-cli.exe", "LICENSE", "manifest.json"}
+        with tarfile.open(archive) as package_tar:
+            self.assertEqual(set(package_tar.getnames()), {prefix + name for name in expected})
+            manifest = json.loads(package_tar.extractfile(prefix + "manifest.json").read())
+            self.assertEqual(manifest["schema"], "nxa.release/3")
+            self.assertEqual(manifest["variant"], "minimal")
+            self.assertEqual(manifest["target"], windows_package.TARGET)
+            self.assertEqual(manifest["build_revision"], self.REVISION)
+            self.assertEqual(set(manifest["files"]), {"nxa-cli.exe", "LICENSE"})
+            for name, entry in manifest["files"].items():
+                data = package_tar.extractfile(prefix + name).read()
+                self.assertEqual(entry["bytes"], len(data))
+                self.assertEqual(entry["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(manifest["build"]["cli_features"], ["session-tasks-internal"])
+            self.assertIs(manifest["build"]["static_crt"], True)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(Path(str(archive) + ".sha256").read_text().split(),
+                         [digest, archive.name])
+        repeat = windows_package.create_minimal_archive(
+            self.root, self.stage / "nxa-cli.exe", self.root / "minimal-repeat", self.REVISION,
+            build_inputs=build_inputs)
+        self.assertEqual(archive.read_bytes(), repeat.read_bytes())
+        with self.assertRaises(FileExistsError):
+            windows_package.create_minimal_archive(
+                self.root, self.stage / "nxa-cli.exe", self.root / "minimal", self.REVISION,
+                build_inputs=build_inputs)
+
+    def test_minimal_rejects_wrong_executable_or_revision(self):
+        missing = self.stage / "missing.exe"
+        with self.assertRaisesRegex(ValueError, "missing staged executable"):
+            windows_package.create_minimal_archive(
+                self.root, missing, self.root / "rejected-missing", self.REVISION)
+        (self.stage / "desktop.exe").write_bytes(self.image(subsystem=2))
+        with self.assertRaisesRegex(ValueError, "subsystem"):
+            windows_package.create_minimal_archive(
+                self.root, self.stage / "desktop.exe", self.root / "rejected-subsystem", self.REVISION)
+        with self.assertRaisesRegex(ValueError, "Git revision"):
+            windows_package.create_minimal_archive(
+                self.root, self.stage / "nxa-cli.exe", self.root / "rejected-revision", "unknown")
+        self.assertFalse((self.root / "rejected-missing").exists())
+        self.assertFalse((self.root / "rejected-subsystem").exists())
+        self.assertFalse((self.root / "rejected-revision").exists())
+
+    def test_native_minimal_build_uses_console_features_and_static_crt(self):
+        expected_revision = self.REVISION
+        calls = []
+
+        def compile_fixture(command, **kwargs):
+            calls.append((command, kwargs))
+            rust = Path(command[command.index("--target-dir") + 1])
+            image = rust / windows_package.TARGET / "release-package/nxa.exe"
+            image.parent.mkdir(parents=True)
+            image.write_bytes(self.image(subsystem=3))
+
+        with patch.multiple(
+            windows_build,
+            require_native_x64=lambda _: None,
+            source_revision=lambda _: expected_revision,
+        ), patch.object(windows_build.subprocess, "run", side_effect=compile_fixture):
+            result = windows_build.build_minimal(self.root, self.root / "minimal-native", True)
+        self.assertEqual(result.name,
+                         "nxa-1.0.0-beta.1-x86_64-pc-windows-msvc-minimal.tar.gz")
+        self.assertEqual(len(calls), 1)
+        command, kwargs = calls[0]
+        self.assertEqual(command[:2], ["cargo", "build"])
+        self.assertIn("--no-default-features", command)
+        self.assertEqual(command[command.index("--features") + 1], "session-tasks-internal")
+        self.assertNotIn("windows-beta", command)
+        self.assertIn("--offline", command)
+        self.assertIn("+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
+        with tarfile.open(result) as package_tar:
+            manifest = json.loads(package_tar.extractfile(
+                result.name.removesuffix(".tar.gz") + "/manifest.json").read())
+        self.assertEqual(manifest["build"]["cli_features"], ["session-tasks-internal"])
+        self.assertEqual(manifest["build"]["cli_profile"], "release-package")
+        self.assertIs(manifest["build"]["static_crt"], True)
+
 
 class WindowsBuildSdkTests(unittest.TestCase):
     @staticmethod
@@ -494,7 +634,13 @@ class ReleaseTests(unittest.TestCase):
         return next((self.root / "extracted").iterdir())
 
     def test_default_packages_omit_container_and_keep_session_tasks(self):
-        self.assertEqual(package.FEATURES, "tui,web,app,session-tasks-internal")
+        self.assertEqual(package.DEFAULT_VARIANT, "server-web-tui")
+        self.assertEqual(package.FEATURES, "tui,web,session-tasks-internal")
+        self.assertEqual(package.VARIANTS, {
+            "minimal": "session-tasks-internal",
+            "server-web-tui": "tui,web,session-tasks-internal",
+            "full": "tui,web,app,session-tasks-internal",
+        })
         macos = (SCRIPTS / "package-macos-dmg.sh").read_text()
         self.assertIn("\nFEATURES=session-tasks-internal\n", macos)
         install = (SCRIPTS / "install.sh").read_text()
@@ -503,27 +649,61 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("nxa-server/container", install)
         self.assertNotIn("nxa-headless/container", install)
 
-    def test_native_archives_build_full_with_web_minification(self):
+    def test_native_archives_build_variants_with_expected_features(self):
         for system, machine, target in [
             ("Linux", "x86_64", "x86_64-unknown-linux-gnu"),
             ("Darwin", "arm64", "aarch64-apple-darwin"),
         ]:
-            with self.subTest(system=system), \
-                    patch.object(sys, "argv", ["package-release.py", "--offline"]), \
-                    patch.object(platform, "system", return_value=system), \
-                    patch.object(platform, "machine", return_value=machine), \
-                    patch.object(package, "output", return_value=f"host: {target}"), \
-                    patch.object(subprocess, "check_output", return_value=b""), \
-                    patch.object(package, "esbuild_executable", return_value="/opt/esbuild") as minifier, \
-                    patch.object(subprocess, "run") as build, \
-                    patch.object(package, "create_archive") as archive, patch("builtins.print"):
-                package.main()
-                minifier.assert_called_once_with(SCRIPTS.parent)
-                command = build.call_args.args[0]
-                self.assertIn("--no-default-features", command)
-                self.assertEqual(command[command.index("--features") + 1], package.FEATURES)
-                self.assertEqual(build.call_args.kwargs["env"]["NXA_ESBUILD"], "/opt/esbuild")
-                self.assertEqual(archive.call_args.args[-1]["features"], package.FEATURES.split(","))
+            for variant, features, needs_esbuild in [
+                ("minimal", "session-tasks-internal", False),
+                ("server-web-tui", "tui,web,session-tasks-internal", True),
+                ("full", "tui,web,app,session-tasks-internal", True),
+            ]:
+                with self.subTest(system=system, variant=variant), \
+                        patch.object(sys, "argv", ["package-release.py", "--offline", "--variant", variant]), \
+                        patch.object(platform, "system", return_value=system), \
+                        patch.object(platform, "machine", return_value=machine), \
+                        patch.object(package, "output", return_value=f"host: {target}"), \
+                        patch.object(subprocess, "check_output", return_value=b""), \
+                        patch.object(package, "esbuild_executable", return_value="/opt/esbuild") as minifier, \
+                        patch.object(subprocess, "run") as run, \
+                        patch.object(package, "create_archive") as archive, patch("builtins.print"):
+                    package.main()
+                    if needs_esbuild:
+                        minifier.assert_called_once_with(SCRIPTS.parent)
+                    else:
+                        minifier.assert_not_called()
+                    commands = [call.args[0] for call in run.call_args_list]
+                    cargo_call = next(call for call in run.call_args_list if call.args[0][0] == "cargo")
+                    cargo = cargo_call.args[0]
+                    self.assertIn("--no-default-features", cargo)
+                    self.assertEqual(cargo[cargo.index("--features") + 1], features)
+                    self.assertEqual(cargo[cargo.index("--profile") + 1],
+                                     "release-linux-package" if system == "Linux" else "release-package")
+                    if needs_esbuild:
+                        self.assertEqual(cargo_call.kwargs["env"]["NXA_ESBUILD"], "/opt/esbuild")
+                    provenance = archive.call_args.args[-1]
+                    self.assertEqual(provenance["features"], features.split(","))
+                    self.assertEqual(provenance["variant"], variant)
+                    self.assertEqual(archive.call_args.kwargs["variant"], variant)
+                    if system == "Darwin":
+                        self.assertEqual(provenance["signing"], "ad-hoc")
+                        codesign_calls = [command for command in commands if command[0] == "codesign"]
+                        self.assertEqual(len(codesign_calls), 2)
+                        self.assertIn("--sign", codesign_calls[0])
+                        self.assertEqual(codesign_calls[0][codesign_calls[0].index("--sign") + 1], "-")
+                    else:
+                        self.assertNotIn("signing", provenance)
+                        self.assertFalse(any(command[0] == "codesign" for command in commands))
+
+    def test_macos_archive_uses_configured_signing_identity(self):
+        with patch.object(package.subprocess, "run") as run:
+            self.assertEqual(package.sign_macos_binary(Path("/tmp/nxa"), "Developer ID Application: Fixture"),
+                             "developer-id")
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["codesign", "--force", "--sign", "Developer ID Application: Fixture", "--pagesize", "16384", "/tmp/nxa"],
+            ["codesign", "--verify", "--strict", "/tmp/nxa"],
+        ])
 
     def test_native_esbuild_version_is_pinned(self):
         with patch.object(package, "output", return_value="0.28.2"), \
@@ -545,6 +725,22 @@ class ReleaseTests(unittest.TestCase):
                          hashlib.sha256(first.read_bytes()).hexdigest())
         with self.assertRaises(FileExistsError):
             self.archive()
+
+    def test_variant_archive_name_and_manifest(self):
+        architecture = "aarch64" if platform.machine() == "arm64" else platform.machine()
+        target = f"{architecture}-apple-darwin" if platform.system() == "Darwin" else f"{architecture}-unknown-linux-gnu"
+        minimal = package.create_archive(self.root, self.root / "binaries", self.root / "minimal",
+                                         "1.0-test", target, {"variant": "minimal"}, variant="minimal")
+        full = package.create_archive(self.root, self.root / "binaries", self.root / "full",
+                                      "1.0-test", target, {"variant": "full"}, variant="full")
+        self.assertEqual(minimal.name, f"nxa-1.0-test-{target}-minimal.tar.gz")
+        self.assertEqual(full.name, f"nxa-1.0-test-{target}.tar.gz")
+        with tarfile.open(minimal) as archive:
+            manifest = json.loads(archive.extractfile(archive.getnames()[0].split("/")[0] + "/manifest.json").read())
+        self.assertEqual(manifest["variant"], "minimal")
+        with self.assertRaisesRegex(ValueError, "unsupported package variant"):
+            package.create_archive(self.root, self.root / "binaries", self.root / "bad",
+                                   "1.0-test", target, {}, variant="unknown")
 
     def test_install_and_tamper_rejection_before_writes(self):
         root = self.extract()

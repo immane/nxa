@@ -74,6 +74,7 @@ PROFILE=release-package
 APP_ICON="$ROOT/docs/icons/nxa-icon-1024.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nxa-tui/Cargo.toml" | sed 's/-.*//')
 MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)
+IDENTITY=${NXA_CODESIGN_IDENTITY:--}
 
 case "$(uname -m)" in
   arm64) ;;
@@ -126,8 +127,8 @@ MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
      -C llvm-args=--regalloc=basic \
      -C llvm-args=--apply-ext-tsp-for-size \
      -C llvm-args=--inline-threshold=5
-printf 'variant=%s\nfeatures=%s\n' "$VARIANT" "$PACKAGE_FEATURES" \
-  > "$OUT/package-variant.txt"
+printf 'variant=%s\nfeatures=%s\nsigning=%s\n' "$VARIANT" "$PACKAGE_FEATURES" \
+  "${IDENTITY:--}" > "$OUT/package-variant.txt"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
@@ -177,8 +178,8 @@ python3 "$ROOT/scripts/optimize-macos-icns.py" "$APP/Contents/Resources/nxa.icns
 # Re-sign the multicall binary with the 16 KiB code-signature pages used by
 # arm64 macOS; older codesign defaults to 4 KiB pages and adds thousands of
 # hashes.
-codesign --force --sign - --pagesize 16384 "$APP/Contents/Resources/nxa"
-codesign --force --sign - --pagesize 16384 "$APP"
+codesign --force --sign "$IDENTITY" --pagesize 16384 "$APP/Contents/Resources/nxa"
+codesign --force --sign "$IDENTITY" --pagesize 16384 "$APP"
 codesign --verify --deep --strict "$APP"
 
 mkdir "$STAGING/disk"

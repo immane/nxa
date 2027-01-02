@@ -232,50 +232,79 @@ def check_feature_graph():
 
 def main(argv):
     minimal = None
+    server_web_tui = None
     full = None
     expected_minimal = None
+    expected_server_web_tui = None
     expected_full = None
     index = 1
     while index < len(argv):
         name = argv[index]
-        if name in ("--minimal", "--full", "--expected-minimal", "--expected-full") and index + 1 < len(argv):
+        if name in (
+            "--minimal", "--server-web-tui", "--full",
+            "--expected-minimal", "--expected-server-web-tui", "--expected-full",
+        ) and index + 1 < len(argv):
             value = argv[index + 1]
             index += 2
             if name == "--minimal":
                 minimal = Path(value).resolve(strict=True)
+            elif name == "--server-web-tui":
+                server_web_tui = Path(value).resolve(strict=True)
             elif name == "--full":
                 full = Path(value).resolve(strict=True)
             elif name == "--expected-minimal":
                 expected_minimal = value
+            elif name == "--expected-server-web-tui":
+                expected_server_web_tui = value
             else:
                 expected_full = value
         else:
             sys.stderr.write(
-                "usage: variants.py --minimal PATH --full PATH [--expected-minimal SHA256 --expected-full SHA256]\n"
+                "usage: variants.py --minimal PATH "
+                "[--full PATH] [--server-web-tui PATH] "
+                "[--expected-minimal SHA256 --expected-full SHA256 "
+                "--expected-server-web-tui SHA256]\n"
             )
             return 2
-    if minimal is None or full is None:
-        sys.stderr.write("reference host variants: both --minimal and --full are required\n")
+    if minimal is None or (full is None and server_web_tui is None):
+        sys.stderr.write(
+            "reference host variants: --minimal and at least one of --full or --server-web-tui are required\n"
+        )
         return 2
     check_feature_graph()
     minimal_report = check_binary(minimal, expected_minimal)
-    full_report = check_binary(full, expected_full)
-    if minimal_report["sha256"] == full_report["sha256"]:
+    full_report = check_binary(full, expected_full) if full is not None else None
+    server_web_tui_report = None
+    if server_web_tui is not None:
+        server_web_tui_report = check_binary(server_web_tui, expected_server_web_tui)
+    if full_report is not None and minimal_report["sha256"] == full_report["sha256"]:
         fail("minimal and Full variants must not share one payload digest")
+    if server_web_tui_report is not None and server_web_tui_report["sha256"] == minimal_report["sha256"]:
+        fail("minimal and server-web-tui variants must not share one payload digest")
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve(strict=True)
         minimal_root = root / "minimal"
-        full_root = root / "full"
         minimal_root.mkdir(mode=0o700)
-        full_root.mkdir(mode=0o700)
         check_variant(minimal, False, minimal_root)
-        check_variant(full, True, full_root)
-    print(json.dumps({
+        if full is not None:
+            full_root = root / "full"
+            full_root.mkdir(mode=0o700)
+            check_variant(full, True, full_root)
+        if server_web_tui is not None:
+            server_web_tui_root = root / "server-web-tui"
+            server_web_tui_root.mkdir(mode=0o700)
+            check_variant(server_web_tui, True, server_web_tui_root)
+    report = {
         "minimal": minimal_report,
-        "full_binary": full_report,
         "core_minimal": "CLI, headless and API; explicit disabled TUI/Web",
-        "full_surfaces": "CLI, headless, API, TUI and embedded Web surfaces in one multicall binary",
-    }, sort_keys=True))
+    }
+    if full_report is not None:
+        report["full_binary"] = full_report
+        report["full_surfaces"] = "CLI, headless, API, TUI and embedded Web surfaces in one multicall binary"
+    if server_web_tui_report is not None:
+        report["server_web_tui"] = server_web_tui_report
+        report["server_web_tui_surfaces"] = "CLI, headless, API, TUI and embedded Web surfaces without desktop App"
+    print(json.dumps(report, sort_keys=True))
     return 0
 
 

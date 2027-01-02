@@ -11,15 +11,23 @@ Ship a complete standalone agent with a small, stable extension protocol.
 Keep every shipped CLI, TUI, Web, desktop, Server and Headless surface, and
 basic local coding workflows, usable without an Extension Host, extra runtime
 or new resident process.
-Ship the macOS arm64 release at `0.7.0` with two default build variants:
+Ship the macOS arm64 release at `0.7.0` with three default packages:
 **Core/Server minimal** (CLI, `headless --stdio` and Server API, without TUI,
-Web or App) and **Full** (all surfaces together as the contract-complete
-distribution). Keep **both default variants below 1,474,560 bytes**; the
-Core/Server minimal image must satisfy the same gate even though it is expected
-to be smaller than Full. Publish each shipped variant's signed
-`Contents/Resources/nxa` payload digest separately from its DMG digest so
-[NXA Standard](29-external-feature-parity.md#macos-distribution) can reuse
-the exact Full binary at Task 29 unless it names another variant.
+Web or App), **server+web+tui** (CLI, `headless --stdio`, Server API, TUI and
+Web, without the desktop App), and **Full** (all surfaces together as the
+contract-complete desktop distribution). Ship minimal and server+web+tui on
+macOS arm64 and Linux x86_64 as `.tar.gz` packages; on macOS they are also
+installable through Homebrew. Ship Full as a signed macOS arm64 DMG. On Windows
+x64 ship minimal as `.tar.gz` and keep the existing Full desktop/portable
+package. Keep the i686 WebVM package unchanged. Only the Full DMG is subject to
+the strict `< 1,474,560` byte gate; minimal and server+web+tui packages are
+measured but not gated. Publish each package's archive digest and enclosed
+payload digest separately; publish Full's signed `Contents/Resources/nxa`
+payload digest separately from its DMG digest so
+[NXA Standard](29-external-feature-parity.md#macos-distribution) can reuse the
+exact Full binary at Task 29 unless it names another variant. Stable macOS
+distribution requires Developer ID signing; ad-hoc signing is limited to
+prerelease candidates.
 An independent client must also be able to use the engine without the bundled UI.
 
 The core owns execution, admission, permissions, human approval, credentials,
@@ -52,25 +60,35 @@ Default release variants:
 - **Core/Server minimal:** CLI, `headless --stdio` and Server API; TUI, Web and
   App features disabled. It must start and serve the documented CLI, headless
   and API workflows without a resident Extension Host or disabled component.
+- **server+web+tui:** CLI, `headless --stdio`, Server API, TUI and embedded Web;
+  App feature disabled. It serves the complete terminal and browser workflows
+  without the desktop launcher or a resident Extension Host.
 - **Full:** CLI, `headless --stdio`, Server API, TUI, Web and desktop App
   together, preserving the contract-complete standalone distribution and the
   single multicall binary that avoids duplicate static linking.
 
-**Default packaging decision (2027-01-02):** Both `0.7.0` default packages keep
-`session-tasks-internal` and omit `container`. Container source, tests and
-explicit feature builds remain; its supported distribution is restored in
-Task 29. This is an operator-approved package selection change, not a completed
-external replacement proof; 26M must record the omission, retained standalone
-capabilities and restoration plan in the extraction list.
+**Default packaging decision (2027-01-02):** The `0.7.0` minimal and
+server+web+tui packages, and the macOS Full package, keep
+`session-tasks-internal` and omit `container`. The existing Windows Full
+desktop/portable package keeps its current `windows-beta` feature set and
+platform boundaries; the new Windows minimal package uses
+`--no-default-features --features session-tasks-internal`. Container source,
+tests and explicit feature builds remain; its supported distribution is
+restored in Task 29. This is an operator-approved package selection change, not
+a completed external replacement proof; 26M must record the omission, retained
+standalone capabilities and restoration plan in the extraction list.
 
 Rules:
 
-- Task 26 defines only these two default variants. Future independent App, Web
-  and TUI distributions and larger extension distributions use independent
-  packaging around the Core/Server minimal variant; they do not add default
-  variants or runtime optional-package support to Task 26. Each shipped variant
-  omits components whose feature is disabled and records its own static signed
-  digest and distribution metadata.
+- Task 26 defines only these three default variants and the platform package
+  matrix: macOS arm64 minimal/server+web+tui `.tar.gz` + Homebrew formulae and
+  Full DMG; Linux x86_64 minimal/server+web+tui `.tar.gz`; Windows x64 minimal
+  `.tar.gz` and Full desktop/portable package; i686 WebVM unchanged. Future
+  independent App, Web and TUI distributions and larger extension distributions
+  use independent packaging around the Core/Server minimal variant; they do not
+  add default variants or runtime optional-package support to Task 26. Each
+  shipped variant omits components whose feature is disabled and records its
+  own static signed digest and distribution metadata.
 - The Full variant is the canonical Task 29 reuse artifact unless a distribution
   profile names another variant and its exact published digest. Never claim two
   different feature builds share one signed Core digest.
@@ -82,9 +100,12 @@ Rules:
 - Web assets are compiled only with the Web feature. Preserve fixed assets, CSP,
   sanitization and no arbitrary host-path reads.
 - Record each shipped variant's feature set, static distribution metadata and
-  size separately. Both default variants, Full and Core/Server minimal, must
-  stay strictly below `1,474,560` bytes; the Core/Server minimal image is
-  expected to be smaller but is not exempt from the gate.
+  size separately. Minimal and server+web+tui are measured but have no floppy
+  gate; only the Full DMG must stay strictly below `1,474,560` bytes.
+- macOS minimal and server+web+tui must run from the supported Homebrew and
+  `.tar.gz` acquisition paths without Gatekeeper prompts. Stable artifacts
+  require Developer ID signing; browser-downloaded quarantine cleanliness and
+  any required notarization/stapling must be recorded separately in 26M.
 - Task 28 defines the
   [distribution profile](27-external-extension-host-and-ecosystem.md#distribution-profiles)
   format; Task 29 ships the Core and Standard macOS profiles using published
@@ -422,13 +443,21 @@ and fixtures in the contracts before freezing them.
   and [26l-windows.md](evidence/26l-windows.md) record peer/client modes,
   Linux VM (no-bwrap Unrestricted + bwrap release/sandbox suite) and Windows
   native/portable verification. Independent Opus 5.5 review passed with
-  evidence conditions closed in the candidate record. 26M remains open.
+  evidence conditions closed in the candidate record. These 26L DMG results
+  remain historical evidence; the 26M operator matrix supersedes the final
+  distribution formats and the Full-DMG-only size gate. 26M remains open.
 - [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates,
   including 26J review condition C3.
   Record the capability matrix, compatibility fixtures, ownership, migration
   notes, feature-variant distribution metadata and signed artifact digests.
-  Verify the final versioned artifacts, repeating acceptance if a binary
-  changes. Publish `0.7.0` and hand off to Task 27.
+  Follow the operator release matrix above: macOS arm64 minimal and
+  server+web+tui (`.tar.gz` + Homebrew) plus Full DMG; Linux x86_64 minimal and
+  server+web+tui (`.tar.gz`); Windows x64 minimal (`.tar.gz`) plus Full
+  desktop/portable package; i686 WebVM unchanged. Verify the final versioned
+  artifacts, repeating acceptance if a binary changes. Stable signing requires
+  Developer ID; ad-hoc is limited to prerelease candidates. Publish `0.7.0`
+  and hand off to Task 27. Current prerequisites, local beta packaging results
+  and blockers: [26m-prerequisites.md](evidence/26m-prerequisites.md).
 
 ## After the freeze
 

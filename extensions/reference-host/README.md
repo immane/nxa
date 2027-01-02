@@ -76,10 +76,11 @@ host.
   HTTP routes (including binding revocation), parses SSE/traces strictly and
   checks server audit reasons. It never gives the reference peer an operator
   token.
-- `variants.py` — checks a Core/Server-minimal and a Full multicall binary:
-  separate digests, CLI, headless peer handshake, loopback API, explicit
-  disabled TUI/Web surfaces, Full embedded Web UI and the `app = ["web"]`
-  feature requirement. It accepts optional expected SHA-256 values.
+- `variants.py` — checks a Core/Server-minimal multicall binary and Full (or an
+  optional server+web+tui terminal) multicall binary: separate digests, CLI,
+  headless peer handshake, loopback API, explicit disabled TUI/Web surfaces on
+  minimal, TUI/embedded Web on enabled variants and the `app = ["web"]` feature
+  requirement. It accepts optional expected SHA-256 values.
 - `tests/test_reference_host.py` — standard-library unit tests that run the
   installed role executable directly with a fake engine, validate fixture
   shapes and reject untrusted or partial bundles.

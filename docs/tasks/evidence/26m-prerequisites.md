@@ -1,0 +1,141 @@
+# Task 26M — Prerequisites and packaging progress
+
+**Status:** In progress on 2027-01-02; **26M not accepted**. Worktree is
+uncommitted on top of `17749a79` (`fix/website-manual-provider-setup`).
+Stable `0.7.0` has not been versioned, signed with Developer ID, published or
+marked complete. The artifacts recorded here are local `0.7.0-beta.0`
+verification builds from the dirty worktree, not release candidates.
+
+## M0 — environment and blockers
+
+- Host: macOS 26.3.1 (25D771280a), arm64, Xcode SDK 26.2; `rustc`/`cargo`
+  1.99.0, Python 3.13.5, Node 22.23.1, Homebrew 7.0.18, Docker 29.10.1;
+  local esbuild 0.28.2 at
+  `target/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild`; Swift VFS
+  overlay already present at `dist/26low.pRlpuX/swift-fresh-overlay/swiftc`.
+- `security find-identity -v -p codesigning` returned **0 valid identities**.
+  Developer ID is a stable-release prerequisite per operator policy, so stable
+  `0.7.0` publication and 26M closure are blocked until a Developer ID
+  certificate is available. Ad-hoc signing remains prerelease-only.
+- Linux runtime VM access was unavailable at the start of this pass (the prior
+  26L VM SSH connection had closed); Windows interactive/MXC host verification
+  is also not available in this environment. Linux package build and CLI
+  verification were performed in local `linux/amd64` Docker; final Linux VM and
+  Windows runtime checks remain open.
+- `kiro-cli` (Claude Opus 5.5 read-only reviewer) and `opencode` are installed;
+  no 26M independent review has occurred yet.
+
+## M1 — operator matrix recorded
+
+Operator-approved matrix applied to
+[Task 26](../26-final-core-boundary-and-freeze.md) and
+[testing](../../testing.md):
+
+| Platform | Packages |
+| --- | --- |
+| macOS arm64 | minimal `.tar.gz` + Homebrew; server+web+tui `.tar.gz` + Homebrew; Full DMG |
+| Linux x86_64 | minimal `.tar.gz`; server+web+tui `.tar.gz` |
+| Windows x64 | minimal `.tar.gz`; existing Full desktop/portable ZIP |
+| i686 WebVM | unchanged |
+
+Only the macOS Full DMG is subject to the strict `< 1,474,560` byte limit.
+Minimal and server+web+tui are measured without the floppy gate. Minimal is
+`session-tasks-internal` with `--no-default-features`; server+web+tui is
+`tui,web,session-tasks-internal`; Full is `tui,web,app,session-tasks-internal`
+with Container omitted. Windows Full keeps its existing `windows-beta`
+features and packaging. Homebrew tap repository and final formula tokens are
+still operator metadata to freeze.
+
+## M2 — implementation changes
+
+- `scripts/package-release.py`: added `--variant minimal|server-web-tui|full`
+  (default `server-web-tui`), variant feature sets, macOS `release-package`
+  profile, optional esbuild only for Web builds, macOS code signing through
+  `NXA_CODESIGN_IDENTITY` (default ad-hoc, 16 KiB pages) with
+  `codesign --verify --strict`, and variant metadata/digest archives.
+- `packaging/windows/package.py` and `packaging/windows/build.py`: added
+  `create_minimal_archive` and `--variant minimal`; deterministic `.tar.gz`
+  containing `nxa-cli.exe`, `LICENSE`, `manifest.json`, static CRT and
+  `session-tasks-internal`; existing Full ZIP path unchanged.
+- `scripts/check-terminal-package.py`: verifies archive sidecar, manifest,
+  allowed file list, per-file sizes/modes/SHA-256, host platform, extraction,
+  executable permissions, macOS code signature and optional extraction.
+- `scripts/package-homebrew-formula.py`: generates macOS arm64 Homebrew
+  formulae from built archives; links `bin/nxa` to the signed payload under
+  `libexec/nxa` so the config helper remains beside the executable.
+- `scripts/check-release-cli.py`: added `--variant minimal` disabled-TUI
+  handling; server-web-tui/full keep the TUI dispatch checks.
+- `extensions/reference-host/variants.py`: optional `--server-web-tui` (+
+  expected digest) verification alongside minimal/Full.
+- `scripts/package-macos-dmg.sh`: Full DMG signing accepts
+  `NXA_CODESIGN_IDENTITY` (default ad-hoc); legacy `core-minimal` DMG remains
+  measurement-only, not a release artifact.
+- `.github/workflows/release.yml`: builds/verifies Linux minimal and
+  server-web-tui, builds/verifies macOS minimal and server-web-tui plus Full
+  DMG, builds/verifies Windows minimal and Full, keeps legacy fixed-name
+  install assets and i686 unchanged; publish gate expects 22 files.
+- Tests extended in `scripts/test-release.py` (44 passing).
+
+## Local verification
+
+Commands run on the dirty worktree:
+
+```sh
+python3 -B scripts/test-release.py
+# 44 tests passed
+
+python3 -B scripts/check-terminal-package.py ARCHIVE --variant VARIANT --extract-to DIR
+python3 -B scripts/check-release-cli.py PATH --variant VARIANT
+python3 -B scripts/check-unix-sessions.py PATH
+python3 -B extensions/reference-host/variants.py --minimal MIN --server-web-tui REG
+ruby -c FORMULA.rb
+brew style FORMULA.rb
+```
+
+`brew style` on both generated formulae: **no offenses detected**. A manual
+Homebrew-like layout (`libexec/nxa` + `bin/nxa` symlink to
+`libexec/nxa/nxa`) ran `nxa --version`, Server config validation, minimal
+disabled-TUI refusal and server+web+tui `tui --help` successfully. Actual
+`brew install` from a tap was not run because no tap repository/release URL is
+published.
+
+### macOS beta archives (local, ad-hoc)
+
+| Variant | Features | Archive bytes | Archive SHA-256 | Payload bytes | Payload SHA-256 |
+| --- | --- | ---: | --- | ---: | --- |
+| minimal | `session-tasks-internal` | 2,094,146 | `2c53a06378cdc70cea17a91737d36e89c36828da96648249ee8eb495117efd4d` | 4,324,816 | `e5e9a517a57a5a51f91560ae727ca8f6863c5e83378317f865a3ab18b453a54a` |
+| server-web-tui | `tui,web,session-tasks-internal` | 2,710,006 | `2e4c0d174b10e89bed0bed1ccae6a386e54d6d1db24caa82b3d93564c5db8e27` | 5,771,904 | `ac6840078e4565a5e67d08e662dfb866162c11a35e150a24891f1b0a7681ff45` |
+
+- Profile `release-package`; rustc 1.99.0; `codesign=ad-hoc`; manifests record
+  `source_dirty: true` on the worktree.
+- Both archives passed `check-terminal-package.py`, extraction to paths with
+  spaces, `install.py`, `check-unix-sessions.py`, `check-release-cli.py`
+  (`minimal` and `server-web-tui`) and `variants.py` (`minimal` +
+  `server-web-tui`).
+
+### Linux Docker beta archives (local `linux/amd64`, no signing)
+
+| Variant | Features | Archive bytes | Archive SHA-256 | Payload bytes | Payload SHA-256 |
+| --- | --- | ---: | --- | ---: | --- |
+| minimal | `session-tasks-internal` | 2,019,126 | `e646d2a00f28d84fc71581c21c6a2519f5ee6f7ae97f9ebc40d580748f5b077c` | 4,264,912 | `0bb6c02c54b55264531973eb60708a1c21478302e3a8a05c36b847d0b26b734b` |
+| server-web-tui | `tui,web,session-tasks-internal` | 2,617,891 | `640ed7a29825423b3a18b8974a79aad5d965ffac8e006d5711e20a30818327cb` | 5,799,168 | `4e2b60f281f7ecf598af9c3d88a01e523cf60de3d7d5bcf61535dda105eef85d` |
+
+- Built inside `rust:1.99-bookworm` (`linux/amd64`) with `cargo --offline`,
+  `rustc 1.99.1`, profile `release-linux-package`, esbuild 0.28.2; manifest
+  records `source_dirty: true` on the Linux source copy.
+- Verified in a second Linux container: `check-terminal-package.py` for both
+  variants, extraction/install to paths with spaces, `check-unix-sessions.py`,
+  `check-release-cli.py` for both variants and `variants.py` for minimal +
+  server-web-tui passed. No Linux VM sandbox/Unrestricted run was performed on
+  these new archives.
+
+## Open items / not claimed
+
+- Developer ID certificate, notarization/stapling policy and stable `0.7.0`
+  signing; no version bump or stable release yet.
+- Linux VM runtime/sandbox/Unrestricted verification on final new packages;
+  Windows native/CI build and interactive/MXC acceptance on new packages.
+- Homebrew tap repository, final formula tokens/URLs and actual tap install.
+- macOS Full DMG/App rebuild at the final version; full 26-scenario matrix,
+  compatibility/migration/capability/ownership documentation, release notes,
+  independent Opus review, publish verification and 26M closure remain open.

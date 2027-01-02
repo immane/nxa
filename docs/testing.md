@@ -79,9 +79,10 @@ directories (descriptor-relative traversal is left for production reuse).
 `--digest SHA256` verifies the candidate before each launch; 26J.5
 uses it for the signed candidate pin. Append `--failures` to add fail-closed
 approval timeout, malformed-reply, disconnect and authenticated
-operator-revocation scenarios. To check two feature variants, build the
-minimal and Full multicalls and run
-`python3 -B extensions/reference-host/variants.py --minimal PATH --full PATH`.
+operator-revocation scenarios. To check feature variants, build the minimal,
+server+web+tui and/or Full multicalls and run
+`python3 -B extensions/reference-host/variants.py --minimal PATH
+[--full PATH] [--server-web-tui PATH]`.
 The development evidence and row mapping are in
 [tasks/evidence/26j-external-matrix.md](tasks/evidence/26j-external-matrix.md);
 the accepted default-package candidate, pinned-digest commands, outputs and
@@ -138,20 +139,44 @@ test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
 Surface selection is compile-time only in `nxa-cli`: default features are
-`tui`, `web` and `app` (`app` implies `web`); the Core/Server-minimal variant
-builds with `--no-default-features` and release capability feature
-`session-tasks-internal`. `scripts/package-macos-dmg.sh --variant
-full|core-minimal` builds the selected variant; ordinary packaging omits
-Container and enables `session-tasks-internal`. The
-`--measurement-no-container` option remains as a compatibility alias for the
-matching measurement output directory. Disabled TUI/Web entry points must fail
-explicitly. Full uses the Swift AppKit/WebKit launcher; core-minimal uses a
-small C trampoline with no AppKit/WebKit linkage.
+`tui`, `web` and `app` (`app` implies `web`). Release packages use these fixed
+variants:
 
-The native Linux and macOS `.tar.gz` archives explicitly enable Full
-(`tui,web,app,session-tasks-internal`) without Container. Linux uses the
+- **minimal:** `--no-default-features --features session-tasks-internal`
+  (CLI, `headless --stdio`, Server API; TUI/Web/App disabled).
+- **server+web+tui:** `--no-default-features --features
+  tui,web,session-tasks-internal` (CLI, headless, Server, TUI and embedded Web;
+  no desktop App).
+- **full:** `--no-default-features --features tui,web,app,session-tasks-internal`
+  (all surfaces; macOS Full DMG).
+
+`scripts/package-release.py --variant minimal|server-web-tui|full` builds native
+macOS arm64 and Linux x86_64 `.tar.gz` archives with install metadata and
+SHA-256 sidecars. macOS builds use `release-package` and are code-signed with
+`NXA_CODESIGN_IDENTITY` (default ad-hoc; stable releases require Developer ID).
+Linux uses the size-focused `release-linux-package` profile. Windows builds
+`--variant minimal` through `packaging/windows/build.py` as a deterministic
+`.tar.gz`; its default `--variant full` keeps the existing desktop/portable ZIP.
+The release matrix publishes minimal and server-web-tui for macOS arm64/Linux
+x86_64, Full macOS DMG, Windows minimal `.tar.gz` plus Full ZIP, and the
+unchanged i686 WebVM binary. Container remains omitted from default packages
+and is enabled only by explicit feature builds. Disabled TUI/Web entry points
+must fail explicitly. Full macOS uses the Swift AppKit/WebKit launcher; the
+legacy `core-minimal` DMG measurement option remains for historical comparisons
+only and is not a release artifact.
+
+The Linux workflow verifies both native `.tar.gz` variants. Linux uses the
 size-focused `release-linux-package` profile. `scripts/install.sh` builds
-separate binaries with Server Web and session tasks enabled.
+separate binaries with Server Web and session tasks enabled. Verify a terminal
+archive and its manifest, checksums, signature and payload with
+`python3 -B scripts/check-terminal-package.py ARCHIVE --variant
+minimal|server-web-tui [--extract-to EMPTY_DIR]`. Generate macOS Homebrew
+formulae after building the signed archives with
+`python3 scripts/package-homebrew-formula.py ARCHIVE --variant
+minimal|server-web-tui --tag vX.Y.Z --output FORMULA.rb`; the tap repository and
+formula tokens are release metadata. The archive layout installs the signed
+binary and config helper under `libexec/nxa`; the generated formula links
+`bin/nxa` to that payload so the helper stays beside the executable.
 The native archives and i686 WebVM package
 build with esbuild 0.28.2 minifying the embedded Web assets by default; the
 WebVM rootfs keeps the kernel-compatible gzip format (compressed
@@ -535,9 +560,9 @@ On Linux, use `@esbuild/linux-x64@0.28.2` and point `NXA_ESBUILD` at
 and pins the same tool, and its rootfs archive uses standard gzip compressed by
 zopfli so the existing kernel can decompress it without a rebuild. Unset
 `NXA_ESBUILD` for ordinary development with the original Web sources.
-Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
-candidate. Both invocations report the repacked size and reject oversized
-images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify
+Use `scripts/package-macos-dmg.sh "$OUT"` for a signed local Full App
+candidate. The packager reports the repacked size and rejects oversized
+images. Run `sh scripts/check-macos-dmg.sh "$OUT/nxa-macos-arm64.dmg"` to verify
 the image and copied App signature and run the multicall PTY fixtures
 against `nxa.app/Contents/Resources/nxa`, and check bare `nxa`, `nxa config`,
 one-shot, and Server config/project validation. The App requires local port
@@ -551,10 +576,11 @@ child left running.
 The macOS and Linux release scripts and `scripts/install.sh` enable
 `session-tasks-internal` by default and omit `container`. Container remains an
 explicit compile-time feature for development and companion builds; its
-supported distribution is restored in Task 29. Use the packaging scripts rather
-than a plain `cargo build` when validating a release App: a plain build omits
-`session-tasks-internal` unless requested, and omits Web asset minification
-when `NXA_ESBUILD` is unset. These rules must be followed for any local App
+supported distribution is restored in Task 29. Only the macOS Full DMG is
+subject to the strict `< 1,474,560` byte gate. Use the packaging scripts rather
+than a plain `cargo build` when validating a release package: a plain build
+omits `session-tasks-internal` unless requested, and omits Web asset minification
+when `NXA_ESBUILD` is unset. These rules must be followed for any local package
 update:
 
 1. **Pinned Web minifier.** Set `NXA_ESBUILD` to esbuild 0.28.2 as shown above.
@@ -568,14 +594,15 @@ update:
    `NXA_ESBUILD=... CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh
    "$PWD/dist/<fresh-name>"`. It builds the `release-package` multicall with
    `--features session-tasks-internal`, signs with 16 KiB pages, repacks the
-   ULMO DMG and enforces the strict `< 1,474,560` byte limit.
-   `--measurement-no-container OUT` remains a compatibility alias for the
-   [Task 25A comparison](tasks/25-core-stabilization-and-modularization.md#25a--measure-the-actual-release)
-   output layout: it requires an explicit output directory and writes the same
-   default feature set to `OUT/measurement-no-container/`. Packaged Web builds
+   ULMO DMG and enforces the strict `< 1,474,560` byte limit. The legacy
+   `--variant core-minimal` and `--measurement-no-container` options remain
+   compatibility paths for historical measurement layouts, not 26M release
+   artifacts; `--measurement-no-container OUT` requires an explicit output
+   directory and writes the same default feature set to
+   `OUT/measurement-no-container/`. Packaged Web builds
    also trim leading indentation from `index.html` into build output only; the
-   source asset stays unchanged. Run `scripts/check-macos-dmg.sh` on both
-   images. This provides no replacement Container backend.
+   source asset stays unchanged. Run `scripts/check-macos-dmg.sh` on the Full
+   DMG. This provides no replacement Container backend.
    For the experimental host, use `--measurement-companion OUT` instead.
    This selects `container-companion,session-tasks-internal` and writes to
    `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/apps/container/README.md#local-container-backend-companion)

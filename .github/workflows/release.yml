@@ -40,33 +40,39 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build native CLI archive
+      - name: Build Linux terminal packages
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/linux-x64@0.28.2
           export NXA_ESBUILD="$RUNNER_TEMP/nxa-build/node_modules/@esbuild/linux-x64/bin/esbuild"
-          python3 scripts/package-release.py --output-dir dist
-      - name: Verify the installed stdio TUI
+          python3 scripts/package-release.py --variant minimal --output-dir dist
+          python3 scripts/package-release.py --variant server-web-tui --output-dir dist
+      - name: Verify installed Linux terminal packages
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           scratch=$(mktemp -d)
           trap 'rm -rf "$scratch"' EXIT
-          archives=(dist/*.tar.gz)
-          test "${#archives[@]}" -eq 1
-          tar -xzf "${archives[0]}" -C "$scratch"
-          python3 "$scratch"/nxa-*/install.py "$scratch/install with spaces/bin"
+          minimal=$(ls dist/nxa-*-x86_64-unknown-linux-gnu-minimal.tar.gz)
+          regular=$(ls dist/nxa-*-x86_64-unknown-linux-gnu-server-web-tui.tar.gz)
+          python3 -B scripts/check-terminal-package.py "$minimal" --variant minimal --extract-to "$scratch/minimal"
+          python3 -B scripts/check-terminal-package.py "$regular" --variant server-web-tui --extract-to "$scratch/regular"
+          python3 "$scratch"/regular/nxa-*/install.py "$scratch/install with spaces/bin"
           nxa="$scratch/install with spaces/bin/nxa"
           python3 -B scripts/check-unix-sessions.py "$nxa"
-          python3 -B scripts/check-release-cli.py "$nxa"
+          python3 -B scripts/check-release-cli.py "$nxa" --variant server-web-tui
           python3 -B crates/nxa-tui/tests/input_pressure.py "$nxa" --multicall
           python3 -B crates/nxa-tui/tests/stage3_parity.py "$nxa" --multicall
+          python3 "$scratch"/minimal/nxa-*/install.py "$scratch/minimal install/bin"
+          minimal_nxa="$scratch/minimal install/bin/nxa"
+          python3 -B scripts/check-unix-sessions.py "$minimal_nxa"
+          python3 -B scripts/check-release-cli.py "$minimal_nxa" --variant minimal
           tar -czf dist/nxa-linux-x64.tgz -C "$scratch/install with spaces/libexec/nxa" nxa nxa-config-multicall
           (cd dist && sha256sum nxa-linux-x64.tgz > nxa-linux-x64.tgz.sha256)
-      - name: Build and verify integrated macOS DMG
+      - name: Build and verify macOS packages
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -80,10 +86,27 @@ jobs:
           fi
           npm install --prefix "$RUNNER_TEMP/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/darwin-arm64@0.28.2
           export NXA_ESBUILD="$RUNNER_TEMP/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          mkdir -p dist
+          python3 scripts/package-release.py --variant minimal --output-dir dist
+          python3 scripts/package-release.py --variant server-web-tui --output-dir dist
           scripts/package-macos-dmg.sh "$PWD/dist-macos"
           sh scripts/check-macos-dmg.sh "$PWD/dist-macos/nxa-macos-arm64.dmg"
-          mkdir dist
-          tar -czf dist/nxa-darwin-arm64.tgz -C dist-macos/nxa.app/Contents/Resources nxa nxa-config-multicall
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          minimal=$(ls dist/nxa-*-aarch64-apple-darwin-minimal.tar.gz)
+          regular=$(ls dist/nxa-*-aarch64-apple-darwin-server-web-tui.tar.gz)
+          python3 -B scripts/check-terminal-package.py "$minimal" --variant minimal --extract-to "$scratch/minimal"
+          python3 -B scripts/check-terminal-package.py "$regular" --variant server-web-tui --extract-to "$scratch/regular"
+          python3 "$scratch"/regular/nxa-*/install.py "$scratch/install with spaces/bin"
+          nxa="$scratch/install with spaces/bin/nxa"
+          python3 -B scripts/check-unix-sessions.py "$nxa"
+          python3 -B scripts/check-release-cli.py "$nxa" --variant server-web-tui
+          python3 -B crates/nxa-tui/tests/core_workflow.py "$nxa" --multicall
+          python3 "$scratch"/minimal/nxa-*/install.py "$scratch/minimal install/bin"
+          minimal_nxa="$scratch/minimal install/bin/nxa"
+          python3 -B scripts/check-unix-sessions.py "$minimal_nxa"
+          python3 -B scripts/check-release-cli.py "$minimal_nxa" --variant minimal
+          tar -czf dist/nxa-darwin-arm64.tgz -C "$scratch/install with spaces/libexec/nxa" nxa nxa-config-multicall
           (cd dist && shasum -a 256 nxa-darwin-arm64.tgz > nxa-darwin-arm64.tgz.sha256)
           mv "$PWD/dist-macos/nxa-macos-arm64.dmg" "dist/nxa-${version}-${target}.dmg"
           (
@@ -125,7 +148,8 @@ jobs:
           (cd dist && sha256sum --check --strict ./*.sha256)
           scratch=$(mktemp -d)
           trap 'rm -rf "$scratch"' EXIT
-          tar -xzf dist/nxa-*-x86_64-unknown-linux-gnu.tar.gz -C "$scratch"
+          regular=$(ls dist/nxa-*-x86_64-unknown-linux-gnu-server-web-tui.tar.gz)
+          tar -xzf "$regular" -C "$scratch"
           python3 "$scratch"/nxa-*/install.py "$scratch/install with spaces/bin"
           nxa="$scratch/install with spaces/bin/nxa"
           python3 -B crates/nxa-tui/tests/linux_release_tasks.py "$nxa"
@@ -182,11 +206,16 @@ jobs:
       - name: Build portable Windows package
         shell: pwsh
         run: python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist
-      - name: Verify the extracted Windows package, CLI and installed history
+      - name: Build minimal Windows package
+        shell: pwsh
+        run: python -B packaging/windows/build.py --variant minimal --output-dir dist
+      - name: Verify the extracted Windows packages, CLI and installed history
         shell: pwsh
         run: |
           $archive = @(Get-ChildItem dist -Filter '*.zip')
           if ($archive.Count -ne 1) { throw "Expected one Windows ZIP" }
+          $minimal = @(Get-ChildItem dist -Filter '*-minimal.tar.gz')
+          if ($minimal.Count -ne 1) { throw "Expected one Windows minimal tar.gz" }
           $scratch = Join-Path $env:RUNNER_TEMP 'nxa 安装 with spaces'
           Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath $scratch
           $cli = Join-Path $scratch "$($archive[0].BaseName)/nxa-cli.exe"
@@ -195,6 +224,13 @@ jobs:
           python -B scripts/check-release-cli.py $cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B scripts/check-windows-sessions.py $cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $minimalScratch = Join-Path $env:RUNNER_TEMP 'nxa minimal with spaces'
+          python -B scripts/check-terminal-package.py $minimal[0].FullName --variant minimal --extract-to "$minimalScratch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $minimalPrefix = $minimal[0].Name -replace '\.tar\.gz$', ''
+          $minimalCli = Join-Path $minimalScratch "$minimalPrefix/nxa-cli.exe"
+          python -B scripts/check-release-cli.py $minimalCli --variant minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $cli -Destination dist/nxa-windows-x64.exe
           $hash = (Get-FileHash dist/nxa-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -232,18 +268,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 14
+          version=${TAG#v}
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 22
           assets=()
-          for suffix in aarch64-apple-darwin.dmg x86_64-unknown-linux-gnu.tar.gz x86_64-pc-windows-msvc.zip; do
-            path="dist/nxa-${TAG#v}-${suffix}"
+          for asset in \
+            "nxa-${version}-aarch64-apple-darwin.dmg" \
+            "nxa-${version}-aarch64-apple-darwin-minimal.tar.gz" \
+            "nxa-${version}-aarch64-apple-darwin-server-web-tui.tar.gz" \
+            "nxa-${version}-x86_64-unknown-linux-gnu-minimal.tar.gz" \
+            "nxa-${version}-x86_64-unknown-linux-gnu-server-web-tui.tar.gz" \
+            "nxa-${version}-x86_64-pc-windows-msvc.zip" \
+            "nxa-${version}-x86_64-pc-windows-msvc-minimal.tar.gz" \
+            nxa-darwin-arm64.tgz nxa-linux-x64.tgz nxa-windows-x64.exe nxa-i686-linux-musl; do
+            path="dist/$asset"
             test -s "$path"
             test -s "$path.sha256"
             assets+=("$path" "$path.sha256")
-          done
-          for asset in nxa-darwin-arm64.tgz nxa-linux-x64.tgz nxa-windows-x64.exe nxa-i686-linux-musl; do
-            test -s "dist/$asset"
-            test -s "dist/$asset.sha256"
-            assets+=("dist/$asset" "dist/$asset.sha256")
           done
           (cd dist && sha256sum --check --strict ./*.sha256)
           notes=$(mktemp)
