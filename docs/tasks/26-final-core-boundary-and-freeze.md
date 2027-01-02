@@ -1,6 +1,6 @@
 # Task 26: Final core boundary and freeze
 
-**Status: Complete on 2027-01-02. The `0.7` beta/prerelease is published as `v0.7.0-beta.0`; no stable `0.7.0` release is planned in Task 26.** Keep `0.6.x` repair-only
+**Status: Complete on 2027-01-02. The `0.7` beta release is published as `v0.7.0-beta.0` (GitHub Latest); no stable `0.7.0` release is planned in Task 26.** Keep `0.6.x` repair-only
 under the [Task 25 policy](25-core-stabilization-and-modularization.md#version-and-freeze-policy).
 Target the boundary changes at the `0.7` beta line. Do not promote to a stable
 version on design approval, prototype completion or a partial pass.
@@ -478,7 +478,7 @@ and fixtures in the contracts before freezing them.
   release in Task 26. Developer ID signing and stable-release notarization
   remain deferred to a future stable release. Publish the `0.7` beta/prerelease
   and hand off to [26WA and 26WB](26w-windows-platform-parity.md#development-order)
-  before Task 27. **Released as GitHub prerelease
+  before Task 27. **Released as GitHub Latest beta release
   [`v0.7.0-beta.0`](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)**
   (annotated tag on `main` merge `081b440c`; 22 assets from clean build source
   `e0558d6a`, exact bytes downloaded and hash-matched; Homebrew `immane/tap`

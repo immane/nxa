@@ -45,18 +45,16 @@ um zwischen **Plan** und **Build** zu wechseln. Wähle im Web-Client **Nur lesen
 um ohne Änderungen oder Befehle zu untersuchen. Dieselbe Rust-Runtime treibt
 beide Oberflächen und die Desktop-Apps an.
 
-**[v0.7.0-beta.0 ist die veröffentlichte Task-26-Beta/Vorabversion](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
+**[v0.7.0-beta.0 ist das veröffentlichte Task-26-Beta-Release und GitHub Latest](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
 Sie ergänzt die eingefrorene Kern-/Erweiterungsgrenze, die drei lokalen
 Berechtigungsmodi (Strict, Development und vom Bediener ausgewähltes
 Unrestricted) sowie die 0.7-Beta-Paketmatrix; eine stabile Version `0.7.0` ist
-nicht geplant. GitHub Latest bleibt `v0.6.1-beta` (keine Vorabversion), daher
-lädt der Standard-curl-/PowerShell-Installer weiterhin `v0.6.1-beta`; lade
-`v0.7.0-beta.0` von seiner Release-Seite herunter oder installiere es über
-Homebrew. Unter macOS und Linux kannst du ein Projekt untersuchen, mehrere
-Dateien bearbeiten, Prüfungen ausführen und Fehler beheben, ohne Docker, Plugins
-oder ein SDK zu installieren. Ein Upgrade von v0.6.0-beta behält deine
-Konfiguration, deine gespeicherten Revision-6-Sitzungen und deine
-Plugin-Berechtigungen bei. Siehe die
+nicht geplant. Die Standard-curl-/PowerShell-Installer und Homebrew laden
+`v0.7.0-beta.0`; `v0.6.1-beta` bleibt das vorherige Release. Unter macOS und
+Linux kannst du ein Projekt untersuchen, mehrere Dateien bearbeiten, Prüfungen
+ausführen und Fehler beheben, ohne Docker, Plugins oder ein SDK zu installieren.
+Ein Upgrade von v0.6.0-beta behält deine Konfiguration, deine gespeicherten
+Revision-6-Sitzungen und deine Plugin-Berechtigungen bei. Siehe die
 [Versionshinweise zu v0.7.0-beta.0](../releases/v0.7.0-beta.0.md).
 
 > **Windows Beta:** Natives Windows x64 ist weiterhin eine eingeschränkte Beta:
@@ -263,14 +261,14 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 ## Erste Schritte
 
 **Du aktualisierst?** Lies die [Versionshinweise zu v0.7.0-beta.0](../releases/v0.7.0-beta.0.md)
-für die 0.7-Beta und die [v0.6.1-beta-Hinweise](../releases/v0.6.1-beta.md) für
-den GitHub-Latest-Kanal. Bestehende Revision-6-Sitzungen, Konfiguration und
+(aktuelles GitHub Latest) und die [v0.6.1-beta-Hinweise](../releases/v0.6.1-beta.md)
+für das vorherige Release. Bestehende Revision-6-Sitzungen, Konfiguration und
 Plugin-Berechtigungen bleiben ab v0.6.0-beta kompatibel; alte, gemischte oder
 mit `.migration.json` markierte Sitzungsspeicher werden unverändert abgelehnt:
 [sichere den alten Speicher und beginne neu](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Der aktuelle Speicher importiert oder konvertiert keine alten Snapshots, und die
-Ablehnung lässt die alten Dateien unangetastet. Die 0.7-Beta-Linie bleibt
-Vorabversion; ihre Extraktions-, Kompatibilitäts- und Migrationsprotokolle
+Ablehnung lässt die alten Dateien unangetastet. Die 0.7-Linie bleibt ein
+Beta-Release; ihre Extraktions-, Kompatibilitäts- und Migrationsprotokolle
 stehen im [26M-Release-Protokoll](../tasks/evidence/26m-release.md) und in der
 [Capability-Matrix](../tasks/evidence/26m-capability-matrix.md).
 
@@ -286,12 +284,9 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Die Installer laden die neuesten Terminal-Artefakte ohne Vorabversion von
-GitHub Latest (derzeit `v0.6.1-beta`) herunter und überprüfen deren
-SHA-256-Prüfsummen. Da `v0.7.0-beta.0` als Vorabversion markiert ist, lade seine
-Terminal-Artefakte ausdrücklich von der Release-Seite herunter oder installiere
-es über Homebrew. Unter macOS und Linux legt der Installer `nxa` in
-`~/.local/bin` ab. Bevor du die TUI startest,
+Die Installer laden die GitHub-Latest-Terminal-Artefakte (derzeit
+`v0.7.0-beta.0`) herunter und überprüfen deren SHA-256-Prüfsummen. Unter macOS
+und Linux legt der Installer `nxa` in `~/.local/bin` ab. Bevor du die TUI startest,
 registriere deinen Projektordner im Projektkatalog des Servers oder
 [ordne den Standard-Arbeitsbereich in `tui.json` zu](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
 Die TUI benötigt diese Zuordnung, um den gemeinsamen Verlauf zu öffnen.
@@ -317,8 +312,8 @@ CLI-/Headless-/Server-API-Paket. Nur das macOS-Full-DMG unterliegt der strengen
 Disketten-Grenze von `< 1,474,560` Bytes; minimale Pakete und server+web+tui
 werden ohne diese gemessen. Die `0.7.0-beta.0`-Artefakte sind auf der
 [Release-Seite](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)
-veröffentlicht und die Homebrew-Formeln in `immane/tap`; GitHub Latest bleibt
-`v0.6.1-beta`, da die 0.7-Version eine Vorabversion ist.
+veröffentlicht und die Homebrew-Formeln in `immane/tap`; `v0.7.0-beta.0` ist
+GitHub Latest und eine stabile Version `0.7.0` ist nicht geplant.
 
 | Plattform | Paket | Inhalt | Start |
 | --- | --- | --- | --- |
@@ -597,8 +592,8 @@ Container nicht; explizite Container-Builds bleiben experimentell.
 
 ## Projektstatus
 
-**v0.7.0-beta.0 veröffentlicht (Task-26-Beta/Vorabversion).** Task 26 ist
-durch 26M abgeschlossen; die Linie `0.7` bleibt Beta/Vorabversion und keine
+**v0.7.0-beta.0 veröffentlicht (Task-26-Beta, GitHub Latest).** Task 26 ist
+durch 26M abgeschlossen; die Linie `0.7` bleibt ein Beta-Release und keine
 stabile Version `0.7.0` ist geplant. Die Linie friert das lokale
 Berechtigungsmodell (Strict, Development und vom Bediener ausgewähltes
 Unrestricted), die Kern-/Erweiterungsgrenze und den Peer-v2-Vertrag mit einem
@@ -606,9 +601,9 @@ Referenz-Host sowie die 0.7-Beta-Paketmatrix ein (macOS-Full-DMG plus
 minimale/server+web+tui-Pakete mit Homebrew-Formeln unter `immane/tap`,
 Linux-minimal/server+web+tui-`.tar.gz`, Windows-minimal-`.tar.gz` plus Full-Portable-ZIP
 und unveränderte i686-WebVM; Container bis Task 29 aus den Standardpaketen
-ausgelassen). GitHub Latest bleibt `v0.6.1-beta` (keine Vorabversion) für die
-Standard-Installer; `v0.7.0-beta.0` ist ein ausdrücklicher Vorabversions-Download
-und eine Homebrew-Installation. Die Erweiterungskontrolle auf Anwendungsebene
+ausgelassen). GitHub Latest ist `v0.7.0-beta.0`, daher laden Standard-Installer
+und Homebrew diese Version; `v0.6.1-beta` bleibt das vorherige Release. Die
+Erweiterungskontrolle auf Anwendungsebene
 bleibt experimentell und optional; Produktions-Host und First-Party-Pakete
 gehören zu Tasks 27+, wobei die Windows-Parität an Task 26W übergeben wurde.
 Siehe [Task-26-Status](../tasks/26-final-core-boundary-and-freeze.md),

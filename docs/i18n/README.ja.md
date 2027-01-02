@@ -50,7 +50,7 @@
 
 バグの追跡、コードベースの説明、変更の実施とチェックの実行を nxa に依頼できます。ターミナルでは **Tab** を押して **Plan** と **Build** を切り替えます。Web クライアントでは **Read only** を選ぶと、編集やコマンドなしで調査できます。同じ Rust ランタイムが両方のインターフェースとデスクトップアプリを駆動します。
 
-**[v0.7.0-beta.0 は公開済みの Task 26 ベータ版/プレリリースです](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)。** 凍結されたコアと拡張機能の境界、3 つのローカル権限モード（Strict、Development、オペレーターが選択する Unrestricted）、および 0.7 ベータのパッケージマトリックスを追加します。安定版の `0.7.0` リリースは予定されていません。GitHub Latest は `v0.6.1-beta`（非プレリリース）のままなので、デフォルトの curl/PowerShell インストーラーは引き続き `v0.6.1-beta` を取得します。`v0.7.0-beta.0` はリリースページからダウンロードするか、Homebrew でインストールしてください。macOS と Linux では、Docker、プラグイン、SDK をインストールしなくても、プロジェクトを調査し、複数のファイルを編集し、チェックを実行して失敗を修正できます。v0.6.0-beta からアップグレードしても、設定、保存済みのリビジョン 6 セッション、プラグインの許可は維持されます。[v0.7.0-beta.0 リリースノート](../releases/v0.7.0-beta.0.md)を参照してください。
+**[v0.7.0-beta.0 は公開済みの Task 26 ベータリリースであり、GitHub Latest です](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)。** 凍結されたコアと拡張機能の境界、3 つのローカル権限モード（Strict、Development、オペレーターが選択する Unrestricted）、および 0.7 ベータのパッケージマトリックスを追加します。安定版の `0.7.0` リリースは予定されていません。デフォルトの curl/PowerShell インストーラーと Homebrew は `v0.7.0-beta.0` を取得します。`v0.6.1-beta` は前回のリリースのままです。macOS と Linux では、Docker、プラグイン、SDK をインストールしなくても、プロジェクトを調査し、複数のファイルを編集し、チェックを実行して失敗を修正できます。v0.6.0-beta からアップグレードしても、設定、保存済みのリビジョン 6 セッション、プラグインの許可は維持されます。[v0.7.0-beta.0 リリースノート](../releases/v0.7.0-beta.0.md)を参照してください。
 
 > **Windows Beta：** ネイティブ Windows x64 は依然として制限付きの Beta です。TUI と Headless のセッションは読み取りと一覧表示のみで、デスクトップ/Windows Beta サーバーは範囲を制限した検索、新規ファイル作成、固定形式の MXC PowerShell を追加します。`host_patch`、上書き、Skills、Helpers、プラグイン、バックグラウンドタスク、コンテナー、ピアランタイム、Development/Unrestricted モードはありません。デスクトップランチャーには WebView2 と別途配布される固定バージョンの MXC コンポーネントも必要です。macOS/Linux とのネイティブ Windows の同等性はフリーズ後のプラットフォーム作業であり、NTFS チェックアウトをその場で扱う場合の全機能への道筋です。Windows Beta は上記の制限されたツールセットで NTFS 上でそのまま動作します。現時点で全機能を使うには macOS/Linux パッケージを使用してください。WSL2 では WSL の ext4 ファイルシステムに置いたリポジトリに対して Linux x86_64 パッケージを実行できますが、`/mnt/c` 上の NTFS チェックアウトは検証済みの全機能パスではありません。詳細は [Windows パッケージの詳細](../../packaging/windows/README.md) を参照してください。
 
@@ -174,7 +174,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## はじめに
 
-**アップグレードする場合:** 0.7 ベータについては [v0.7.0-beta.0 リリースノート](../releases/v0.7.0-beta.0.md)を、GitHub Latest チャネルについては [v0.6.1-beta リリースノート](../releases/v0.6.1-beta.md)をお読みください。既存のリビジョン 6 セッション、設定、プラグインの許可は v0.6.0-beta から互換性が維持されています。古い、混在した、または `.migration.json` でマークされたセッションストアは変更せずに拒否されます。[古いストアをバックアップしてから新しく始めてください](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。現在のストアは古いスナップショットのインポートや変換を行わず、拒否しても古いファイルはそのまま保持されます。0.7 ベータ系列はプレリリースのままで、その抽出、互換性、移行の記録は [26M リリース記録](../tasks/evidence/26m-release.md)と[ケイパビリティマトリックス](../tasks/evidence/26m-capability-matrix.md)にあります。
+**アップグレードする場合:** [v0.7.0-beta.0 リリースノート](../releases/v0.7.0-beta.0.md)（現在の GitHub Latest）と、前回リリースの [v0.6.1-beta リリースノート](../releases/v0.6.1-beta.md)をお読みください。既存のリビジョン 6 セッション、設定、プラグインの許可は v0.6.0-beta から互換性が維持されています。古い、混在した、または `.migration.json` でマークされたセッションストアは変更せずに拒否されます。[古いストアをバックアップしてから新しく始めてください](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。現在のストアは古いスナップショットのインポートや変換を行わず、拒否しても古いファイルはそのまま保持されます。0.7 系列はベータリリースのままで、その抽出、互換性、移行の記録は [26M リリース記録](../tasks/evidence/26m-release.md)と[ケイパビリティマトリックス](../tasks/evidence/26m-capability-matrix.md)にあります。
 
 **ターミナル · macOS Apple Silicon / Linux x86_64**
 
@@ -188,7 +188,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-インストーラーは GitHub Latest から最新の非プレリリースのターミナルアセット（現在は `v0.6.1-beta`）を取得し、SHA-256 チェックサムを検証します。`v0.7.0-beta.0` はプレリリースとしてマークされているため、そのターミナルアセットはリリースページから明示的にダウンロードするか、Homebrew でインストールしてください。macOS と Linux では、インストーラーは `nxa` を `~/.local/bin` に配置します。TUI を開始する前に、サーバーのプロジェクトカタログにプロジェクトフォルダーを登録するか、[`tui.json` でデフォルトワークスペースをマッピング](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)してください。TUI は共有履歴を開くためにこのマッピングを必要とします。
+インストーラーは GitHub Latest のターミナルアセット（現在は `v0.7.0-beta.0`）を取得し、SHA-256 チェックサムを検証します。macOS と Linux では、インストーラーは `nxa` を `~/.local/bin` に配置します。TUI を開始する前に、サーバーのプロジェクトカタログにプロジェクトフォルダーを登録するか、[`tui.json` でデフォルトワークスペースをマッピング](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)してください。TUI は共有履歴を開くためにこのマッピングを必要とします。
 
 プロジェクトで `nxa` を実行し、**Free (Auto)** を選択するかプロバイダーに接続してから、次を試してください: *「このプロジェクトがどう起動するかを追跡し、テストを追加すべき場所を教えてください。」* `:connect` または `/connect` でプロバイダーを追加し、`:model` でモデルを切り替えます。`nxa sessions list` で保存済みセッションを表示できます（Windows では `.\nxa-cli.exe sessions list --project <checkout> --json` を使用します）。Windows では、TUI とデスクトップが非公開のリビジョン 6 チェックアウトストアを使用します。古い、混在した、または未対応のスナップショットレイアウトは変更せずに拒否され、バックアップしてリセットできます。
 
@@ -196,7 +196,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 ### パッケージと手動ダウンロード
 
-`0.7` ベータのパッケージマトリックスは、フルデスクトップ App、server+web+tui のターミナル/ブラウザーパッケージ、minimal の CLI/headless/Server API パッケージを分けています。厳格な `< 1,474,560` バイトのフロッピーゲートの対象は macOS の Full DMG のみで、minimal と server+web+tui はゲートなしで計測されます。`0.7.0-beta.0` の成果物は[リリースページ](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)で公開され、Homebrew formula は `immane/tap` で公開されています。0.7 リリースはプレリリースのため、GitHub Latest は `v0.6.1-beta` のままです。
+`0.7` ベータのパッケージマトリックスは、フルデスクトップ App、server+web+tui のターミナル/ブラウザーパッケージ、minimal の CLI/headless/Server API パッケージを分けています。厳格な `< 1,474,560` バイトのフロッピーゲートの対象は macOS の Full DMG のみで、minimal と server+web+tui はゲートなしで計測されます。`0.7.0-beta.0` の成果物は[リリースページ](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)で公開され、Homebrew formula は `immane/tap` で公開されています。`v0.7.0-beta.0` は GitHub Latest であり、安定版の `0.7.0` リリースは予定されていません。
 
 | プラットフォーム | パッケージ | 内容 | 開始方法 |
 | --- | --- | --- | --- |
@@ -376,7 +376,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**v0.7.0-beta.0 公開済み（Task 26 ベータ版/プレリリース）。** Task 26 は 26M まで完了しています。`0.7` 系列はベータ版/プレリリースのままで、安定版の `0.7.0` リリースは予定されていません。この系列は、ローカル権限モデル（Strict、Development、オペレーターが選択する Unrestricted）、コア/拡張境界とリファレンスホストを備えた peer-v2 契約、および 0.7 ベータのパッケージマトリックス（macOS の Full DMG と Homebrew formula 付きの minimal/server+web+tui パッケージ（`immane/tap`）、Linux の minimal/server+web+tui `.tar.gz`、Windows の minimal `.tar.gz` と Full ポータブル ZIP、変更なしの i686 WebVM。Container は Task 29 までデフォルトパッケージから省略）を凍結します。GitHub Latest はデフォルトインストーラー用に `v0.6.1-beta`（非プレリリース）のままで、`v0.7.0-beta.0` は明示的なプレリリースダウンロードおよび Homebrew インストールです。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。プロダクションホストとファーストパーティパッケージは Task 27 以降に属し、Windows の同等性は Task 26W に引き継がれます。[Task 26 の状態](../tasks/26-final-core-boundary-and-freeze.md)、[26M リリース記録](../tasks/evidence/26m-release.md)、[ケイパビリティマトリックス](../tasks/evidence/26m-capability-matrix.md)、[最新の公開リリースノート](../releases/v0.7.0-beta.0.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**v0.7.0-beta.0 公開済み（Task 26 ベータ版、GitHub Latest）。** Task 26 は 26M まで完了しています。`0.7` 系列はベータリリースのままで、安定版の `0.7.0` リリースは予定されていません。この系列は、ローカル権限モデル（Strict、Development、オペレーターが選択する Unrestricted）、コア/拡張境界とリファレンスホストを備えた peer-v2 契約、および 0.7 ベータのパッケージマトリックス（macOS の Full DMG と Homebrew formula 付きの minimal/server+web+tui パッケージ（`immane/tap`）、Linux の minimal/server+web+tui `.tar.gz`、Windows の minimal `.tar.gz` と Full ポータブル ZIP、変更なしの i686 WebVM。Container は Task 29 までデフォルトパッケージから省略）を凍結します。GitHub Latest は `v0.7.0-beta.0` であり、デフォルトのインストーラーと Homebrew はそれを取得します。`v0.6.1-beta` は前回のリリースのままです。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。プロダクションホストとファーストパーティパッケージは Task 27 以降に属し、Windows の同等性は Task 26W に引き継がれます。[Task 26 の状態](../tasks/26-final-core-boundary-and-freeze.md)、[26M リリース記録](../tasks/evidence/26m-release.md)、[ケイパビリティマトリックス](../tasks/evidence/26m-capability-matrix.md)、[最新の公開リリースノート](../releases/v0.7.0-beta.0.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 

@@ -45,16 +45,15 @@ checks. In the terminal, press **Tab** to switch between **Plan** and
 edits or commands. The same Rust runtime powers both interfaces and the
 desktop apps.
 
-**[v0.7.0-beta.0 is the published Task 26 beta/prerelease](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
+**[v0.7.0-beta.0 is the published Task 26 beta release and GitHub Latest](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0).**
 It adds the frozen core and extension boundary, the three local permission
 modes (Strict, Development and operator-selected Unrestricted), and the 0.7
-beta package matrix; no stable `0.7.0` release is planned. GitHub Latest
-remains `v0.6.1-beta` (non-prerelease), so the default curl/PowerShell
-installer continues to fetch `v0.6.1-beta`; download `v0.7.0-beta.0` from its
-release page or install via Homebrew. On macOS and Linux, you can inspect a
-project, edit multiple files, run checks, and fix failures without installing
-Docker, plugins, or an SDK. Upgrading from v0.6.0-beta keeps your
-configuration, saved revision-6 sessions, and plugin grants. See the
+beta package matrix; no stable `0.7.0` release is planned. The default
+curl/PowerShell installers and Homebrew fetch `v0.7.0-beta.0`; `v0.6.1-beta`
+remains the previous release. On macOS and Linux, you can inspect a project,
+edit multiple files, run checks, and fix failures without installing Docker,
+plugins, or an SDK. Upgrading from v0.6.0-beta keeps your configuration, saved
+revision-6 sessions, and plugin grants. See the
 [v0.7.0-beta.0 release notes](docs/releases/v0.7.0-beta.0.md).
 
 > **Windows Beta:** Native Windows x64 is still a restricted Beta: TUI and
@@ -247,13 +246,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 ## Get started
 
 **Upgrading?** Read the [v0.7.0-beta.0 release notes](docs/releases/v0.7.0-beta.0.md)
-for the 0.7 beta and the [v0.6.1-beta notes](docs/releases/v0.6.1-beta.md) for
-the GitHub Latest channel. Existing revision-6 sessions, configuration and
+(current GitHub Latest) and the [v0.6.1-beta notes](docs/releases/v0.6.1-beta.md)
+for the previous release. Existing revision-6 sessions, configuration and
 plugin grants remain compatible from v0.6.0-beta; old, mixed or
 `.migration.json`-marked session stores are refused without modification:
 [back up the old store and start fresh](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 The current store does not import or convert old snapshots, and refusal leaves
-the old files untouched. The 0.7 beta line stays prerelease; its extraction,
+the old files untouched. The 0.7 line remains a beta release; its extraction,
 compatibility and migration records are in the
 [26M release record](docs/tasks/evidence/26m-release.md) and
 [capability matrix](docs/tasks/evidence/26m-capability-matrix.md).
@@ -270,11 +269,9 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-The installers fetch the latest non-prerelease terminal assets from GitHub
-Latest (currently `v0.6.1-beta`) and verify their SHA-256 checksums. Because
-`v0.7.0-beta.0` is marked as a prerelease, download its terminal assets
-explicitly from the release page or install via Homebrew. On macOS and Linux,
-the installer puts `nxa` in `~/.local/bin`. Before starting the TUI, register your
+The installers fetch the GitHub Latest terminal assets (currently
+`v0.7.0-beta.0`) and verify their SHA-256 checksums. On macOS and Linux, the
+installer puts `nxa` in `~/.local/bin`. Before starting the TUI, register your
 project folder in the server's project catalog or
 [map the default workspace in `tui.json`](QUICKSTART.md#tui-shared-and-local-saved-sessions).
 The TUI needs this mapping to open shared history.
@@ -299,8 +296,8 @@ API package. Only the macOS Full DMG is subject to the strict
 `< 1,474,560`-byte floppy gate; minimal and server+web+tui are measured without
 it. The `0.7.0-beta.0` artifacts are published on the
 [release page](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0) and
-the Homebrew formulae are published in `immane/tap`; GitHub Latest remains
-`v0.6.1-beta` because the 0.7 release is a prerelease.
+the Homebrew formulae are published in `immane/tap`; `v0.7.0-beta.0` is
+GitHub Latest and no stable `0.7.0` release is planned.
 
 | Platform | Package | Contents | Start |
 | --- | --- | --- | --- |
@@ -565,17 +562,17 @@ experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**v0.7.0-beta.0 published (Task 26 beta/prerelease).** Task 26 is complete
-through 26M; the `0.7` line remains beta/prerelease and no stable `0.7.0`
+**v0.7.0-beta.0 published (Task 26 beta, GitHub Latest).** Task 26 is complete
+through 26M; the `0.7` line remains a beta release and no stable `0.7.0`
 release is planned. The line freezes the local permission model (Strict,
 Development and operator-selected Unrestricted), the core/extension boundary
 and peer-v2 contract with a reference host, and the 0.7 beta package matrix
 (macOS Full DMG plus minimal/server+web+tui packages with Homebrew formulae at
 `immane/tap`, Linux minimal/server+web+tui `.tar.gz`, Windows minimal
 `.tar.gz` plus Full portable ZIP, and unchanged i686 WebVM; Container omitted
-from default packages until Task 29). GitHub Latest remains `v0.6.1-beta`
-(non-prerelease) for the default installers; `v0.7.0-beta.0` is an explicit
-prerelease download and Homebrew install. Application-level extension control
+from default packages until Task 29). GitHub Latest is `v0.7.0-beta.0`, so the
+default installers and Homebrew fetch it; `v0.6.1-beta` remains the previous
+release. Application-level extension control
 remains experimental and opt-in; production host and first-party packages
 belong to Tasks 27+, with Windows parity handed off to Task 26W. See
 [Task 26 status](docs/tasks/26-final-core-boundary-and-freeze.md),
