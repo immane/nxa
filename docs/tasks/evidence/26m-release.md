@@ -5,8 +5,9 @@
 bytes, Homebrew formulae are published and installed/verified, and M5 and M7
 independent reviews are **PASS**. README/translation publication updates and
 Task 26 closure wording are on post-release docs commits `d91ed71f` and
-`c1e8c288` (closure PR #226); the temporary orchestration plan was deleted
-after final M7 PASS. Final artifacts are the 22 files from release workflow
+`c1e8c288`, merged to `main` via closure PR #226 as merge commit
+`576d643f179fd0594cabc2d7a50a98f7e68c6ae9`; the temporary orchestration plan
+was deleted after final M7 PASS and confirmed absent. Final artifacts are the 22 files from release workflow
 build-only run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
 forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
 resolved the branch ref to source commit
@@ -441,10 +442,12 @@ Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
 - Corrections applied in commit `c1e8c288` (child of post-release docs commit
   `d91ed71f`).
 - Focused recheck verdict: **PASS** with no remaining required corrections.
-- Closure record: post-release docs `d91ed71f` and `c1e8c288` merge to `main`
-  via PR #226; the temporary `/Users/lam/.opencode/plan/26m-orchestration.md`
-  was deleted after final PASS and confirmed absent. Automatic website
-  deployment from the `main` merge is the successful GitHub Pages run
+- Closure record: post-release docs `d91ed71f`, `c1e8c288` and the M7 record
+  commit merged to `main` via PR #226 as merge commit
+  `576d643f179fd0594cabc2d7a50a98f7e68c6ae9`; the temporary
+  `/Users/lam/.opencode/plan/26m-orchestration.md` was deleted after final PASS
+  and confirmed absent (`dist/26m-final/logs/plan-deletion.txt`). Automatic
+  website deployment from the `main` merge is the successful GitHub Pages run
   `53280532570` (`dist/26m-final/logs/pages-run.json`).
 - Logs: `dist/26m-final/logs/m7-review.md`, `m7-recheck.md` (saved from the
   focused recheck).
@@ -456,5 +459,5 @@ Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
 - **M6 publication:** complete and verified on 2027-01-02 (prerelease, exact
   22 bytes, Homebrew tap/install; see above).
 - **M7 final audit and cleanup:** **PASS** after focused recheck; post-release
-  docs closure PR #226 merged to `main`; temporary plan file deleted and
-  confirmed absent.
+  docs closure PR #226 merged to `main` as `576d643f`; temporary plan file
+  deleted and confirmed absent.
