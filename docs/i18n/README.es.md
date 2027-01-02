@@ -55,6 +55,23 @@ ejecutar comprobaciones y corregir fallos sin instalar Docker, plugins ni un SDK
 Actualizar desde la v0.6.0-beta conserva tu configuración, tus sesiones
 guardadas de revisión 6 y tus permisos de plugins.
 
+> **Windows Beta:** El Windows x64 nativo sigue siendo una Beta restringida: las
+> sesiones de TUI y Headless solo leen y listan; el servidor de escritorio/Windows
+> Beta añade búsqueda acotada, creación de archivos nuevos y PowerShell de MXC
+> con forma fija; no tiene `host_patch`, sobrescritura, Skills, Helpers, plugins,
+> tareas en segundo plano, contenedor, runtime peer ni modos
+> Development/Unrestricted. El lanzador de escritorio también requiere WebView2
+> y el componente MXC fijado distribuido por separado. La paridad nativa de
+> Windows con macOS/Linux es una línea de trabajo de plataforma posterior al
+> congelamiento y sigue siendo la vía para disfrutar de todas las funciones
+> directamente sobre checkouts NTFS. La Windows Beta trabaja en el lugar sobre
+> NTFS con el conjunto restringido de herramientas indicado arriba. Para el
+> conjunto completo de funciones hoy, usa los paquetes de macOS/Linux; WSL2
+> puede ejecutar el paquete Linux x86_64 para repositorios guardados en el
+> sistema de archivos ext4 de WSL, pero los checkouts NTFS en `/mnt/c` no son
+> una vía validada para todas las funciones. Consulta
+> [detalles del paquete de Windows](../../packaging/windows/README.md).
+
 ## Véalo en acción
 
 <p align="center">

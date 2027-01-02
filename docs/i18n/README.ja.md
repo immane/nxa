@@ -52,6 +52,8 @@
 
 **[v0.6.1-beta が最新の公開リリースです](https://github.com/immane/nxa/releases/tag/v0.6.1-beta)。** **0.7.0-beta.0** 系列は Task 26 で現在進行中のベータ版/プレリリースです。凍結されたコアと拡張機能の境界、3 つのローカル権限モード（Strict、Development、オペレーターが選択する Unrestricted）、および 0.7 ベータのパッケージマトリックスを追加します。安定版の `0.7.0` リリースは予定されていません。macOS と Linux では、Docker、プラグイン、SDK をインストールしなくても、プロジェクトを調査し、複数のファイルを編集し、チェックを実行して失敗を修正できます。v0.6.0-beta からアップグレードしても、設定、保存済みのリビジョン 6 セッション、プラグインの許可は維持されます。
 
+> **Windows Beta：** ネイティブ Windows x64 は依然として制限付きの Beta です。TUI と Headless のセッションは読み取りと一覧表示のみで、デスクトップ/Windows Beta サーバーは範囲を制限した検索、新規ファイル作成、固定形式の MXC PowerShell を追加します。`host_patch`、上書き、Skills、Helpers、プラグイン、バックグラウンドタスク、コンテナー、ピアランタイム、Development/Unrestricted モードはありません。デスクトップランチャーには WebView2 と別途配布される固定バージョンの MXC コンポーネントも必要です。macOS/Linux とのネイティブ Windows の同等性はフリーズ後のプラットフォーム作業であり、NTFS チェックアウトをその場で扱う場合の全機能への道筋です。Windows Beta は上記の制限されたツールセットで NTFS 上でそのまま動作します。現時点で全機能を使うには macOS/Linux パッケージを使用してください。WSL2 では WSL の ext4 ファイルシステムに置いたリポジトリに対して Linux x86_64 パッケージを実行できますが、`/mnt/c` 上の NTFS チェックアウトは検証済みの全機能パスではありません。詳細は [Windows パッケージの詳細](../../packaging/windows/README.md) を参照してください。
+
 ## 実際の動作
 
 <p align="center">

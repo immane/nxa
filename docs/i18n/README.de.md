@@ -56,6 +56,22 @@ oder ein SDK zu installieren. Ein Upgrade von v0.6.0-beta behält deine
 Konfiguration, deine gespeicherten Revision-6-Sitzungen und deine
 Plugin-Berechtigungen bei.
 
+> **Windows Beta:** Natives Windows x64 ist weiterhin eine eingeschränkte Beta:
+> TUI- und Headless-Sitzungen können nur lesen und auflisten; der Desktop- /
+> Windows-Beta-Server ergänzt begrenzte Suche, das Anlegen neuer Dateien und
+> MXC-PowerShell mit festem Aufrufmuster. Es gibt kein `host_patch`, kein
+> Überschreiben, keine Skills, Helpers, Plugins, Hintergrundaufgaben, Container,
+> Peer-Runtime oder Modi Development/Unrestricted. Der Desktop-Launcher benötigt
+> außerdem WebView2 und die separat verteilte, gepinnte MXC-Komponente. Die
+> native Windows-Parität mit macOS/Linux ist ein Plattform-Arbeitspaket nach dem
+> Freeze und bleibt der Weg zum vollen Funktionsumfang für NTFS-Checkouts direkt
+> am Ort. Die Windows Beta arbeitet mit dem oben beschriebenen eingeschränkten
+> Toolset direkt auf NTFS. Für den vollständigen Funktionsumfang nutze heute die
+> macOS-/Linux-Pakete; WSL2 kann das Linux-x86_64-Paket für Repositories im
+> WSL-ext4-Dateisystem ausführen, aber NTFS-Checkouts unter `/mnt/c` sind kein
+> validierter Weg zum vollen Funktionsumfang. Siehe
+> [Details zum Windows-Paket](../../packaging/windows/README.md).
+
 ## In Aktion
 
 <p align="center">

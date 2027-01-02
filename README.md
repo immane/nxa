@@ -54,6 +54,20 @@ can inspect a project, edit multiple files, run checks, and fix failures
 without installing Docker, plugins, or an SDK. Upgrading from v0.6.0-beta keeps
 your configuration, saved revision-6 sessions, and plugin grants.
 
+> **Windows Beta:** Native Windows x64 is still a restricted Beta: TUI and
+> Headless sessions are read/list only, and the desktop/Windows Beta Server adds
+> bounded search, new-file creation, and fixed-shape MXC PowerShell; it has no
+> `host_patch`, overwrite, Skills, Helpers, plugins, background tasks, container,
+> peer runtime, or Development/Unrestricted modes. The desktop launcher also
+> requires WebView2 and the separately distributed pinned MXC component. Native
+> Windows parity with macOS/Linux is a post-freeze platform track and remains
+> the full-feature path for in-place NTFS checkouts. The Windows Beta works in
+> place on NTFS with the restricted tool set above. For the full feature set
+> today, use the macOS/Linux packages; WSL2 can run the Linux x86_64 package for
+> repositories kept on the WSL ext4 filesystem, but `/mnt/c` NTFS checkouts are
+> not a validated full-feature path.
+> See [Windows package details](packaging/windows/README.md).
+
 ## See it in action
 
 <p align="center">

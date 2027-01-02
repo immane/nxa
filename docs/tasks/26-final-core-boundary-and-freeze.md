@@ -79,6 +79,19 @@ restored in Task 29. This is an operator-approved package selection change, not
 a completed external replacement proof; 26M must record the omission, retained
 standalone capabilities and restoration plan in the extraction list.
 
+**Post-freeze Windows parity (2027-01-02):** Task 26 freezes the existing
+Windows `windows-beta` feature set and platform boundaries unchanged. Full
+Windows parity with macOS/Linux is a separate post-26M platform track, not part
+of the `0.7` beta scope. That track preserves the frozen `nxa-core` contracts,
+tool identities and schemas, approval scopes, configuration and revision-6
+session formats, and peer/stdio capability semantics. Windows mechanics belong
+in `nxa-windows` with narrow platform selection and wiring in shared crates. A
+genuinely missing primitive or capability needs a separate decision,
+compatibility and authority review, measured costs and renewed acceptance
+before it is enabled. It does not modify the published `0.7` artifacts; 26M
+records the Windows platform boundary and these follow-up gaps in the
+capability and compatibility notes.
+
 Rules:
 
 - Task 26 defines only these three default variants and the platform package

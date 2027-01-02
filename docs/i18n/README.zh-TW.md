@@ -43,6 +43,8 @@
 
 **[v0.6.1-beta 是最新已發佈的版本](https://github.com/immane/nxa/releases/tag/v0.6.1-beta)**。**0.7.0-beta.0** 系列是 Task 26 目前的 Beta/預發行版本：它加入凍結的核心與擴充功能邊界、三種本機權限模式（Strict、Development 以及由操作員選擇的 Unrestricted），以及 0.7 Beta 套件矩陣；目前沒有發佈穩定 `0.7.0` 的計畫。在 macOS 與 Linux 上，無須安裝 Docker、外掛或 SDK，即可瀏覽專案、跨檔案修改程式碼、執行檢查並修正失敗。從 v0.6.0-beta 升級時，現有設定、已儲存的 revision-6 工作階段與外掛授權都會保留。
 
+> **Windows Beta：** 原生 Windows x64 目前仍是受限 Beta：TUI 與 Headless 工作階段只能讀取與列出檔案；桌面/Windows Beta Server 增加有界搜尋、新建檔案以及固定形態的 MXC PowerShell；尚未支援 `host_patch`、覆寫、Skills、Helpers、外掛、背景工作、container、peer runtime 或 Development/Unrestricted 模式。桌面啟動器還依賴 WebView2 與另行發佈的固定版本 MXC 元件。原生 Windows 與 macOS/Linux 的功能對等屬於凍結後的平台工作，也是原地處理 NTFS checkout 時取得完整功能的途徑。Windows Beta 可在 NTFS 上原地使用上述受限工具集。目前如需完整功能，請使用 macOS/Linux 套件；WSL2 可以對存放在 WSL ext4 檔案系統的倉庫執行 Linux x86_64 套件，但 `/mnt/c` 上的 NTFS checkout 並不是經過驗證的完整功能路徑。詳見 [Windows 套件說明](../../packaging/windows/README.md)。
+
 ## 實際效果
 
 <p align="center">

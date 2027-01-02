@@ -57,6 +57,23 @@ projet, modifier plusieurs fichiers, exécuter des vérifications et corriger le
 v0.6.0-beta conserve votre configuration, vos sessions revision-6 enregistrées
 et vos autorisations de plugins.
 
+> **Windows Beta :** Windows x64 natif reste une bêta restreinte : les sessions
+> TUI et Headless se limitent à la lecture et au listage ; le serveur
+> bureau/Windows Beta ajoute une recherche bornée, la création de nouveaux
+> fichiers et PowerShell via MXC avec une forme fixe ; il n'offre ni `host_patch`,
+> ni écrasement, ni Skills, Helpers, plugins, tâches en arrière-plan, conteneur,
+> runtime pair, ni modes Development/Unrestricted. Le lanceur de bureau exige
+> aussi WebView2 et le composant MXC épinglé distribué séparément. La parité
+> native Windows avec macOS/Linux est un chantier plateforme post-freeze et
+> reste la voie vers l'ensemble des fonctionnalités pour les checkouts NTFS
+> travaillés sur place. La Windows Beta fonctionne sur place sur NTFS avec
+> l'ensemble d'outils restreint décrit ci-dessus. Pour disposer aujourd'hui de
+> l'ensemble des fonctionnalités, utilisez les paquets macOS/Linux ; WSL2 peut
+> exécuter le paquet Linux x86_64 pour des dépôts conservés sur le système de
+> fichiers ext4 de WSL, mais les checkouts NTFS sous `/mnt/c` ne constituent pas
+> une voie validée vers l'ensemble des fonctionnalités. Voir
+> [détails du paquet Windows](../../packaging/windows/README.md).
+
 ## En action
 
 <p align="center">

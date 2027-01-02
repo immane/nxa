@@ -6,6 +6,16 @@ macOS DMG size. Windows Beta may target the Codex MXC path-based command
 boundary; stable Windows still requires object-aware isolation. No Beta
 command backend, stable sandbox, or release package has been accepted yet.
 
+**Post-`0.7` follow-up:** Task 26 freezes the current Windows `windows-beta`
+feature set and platform boundaries for the `0.7` beta; full parity with
+macOS/Linux is a separate post-freeze platform track. Preserve the frozen
+`nxa-core` contracts, tool identities and schemas, approval scopes, session and
+configuration formats, and peer/stdio capability semantics. Implement Windows
+mechanics in `nxa-windows` and keep shared-crate changes to platform selection
+and wiring. Record missing primitives or new capabilities through a separate
+decision with compatibility and authority review, measured costs and renewed
+acceptance before enabling them. Published `0.7` artifacts remain unchanged.
+
 ## 1. Goal and release scope
 
 Ship a native nxa release for **Windows 11 x64**, targeting

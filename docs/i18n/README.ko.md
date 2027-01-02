@@ -52,6 +52,8 @@ nxa에 버그 추적을 요청하거나, 코드베이스를 설명하게 하거�
 
 **[v0.6.1-beta가 최신 게시 릴리스입니다](https://github.com/immane/nxa/releases/tag/v0.6.1-beta).** **0.7.0-beta.0** 계열은 Task 26에서 진행 중인 현재 베타/프리릴리스입니다. 동결된 코어와 확장 경계, 세 가지 로컬 권한 모드(Strict, Development, 운영자가 선택하는 Unrestricted), 그리고 0.7 베타 패키지 매트릭스를 추가합니다. 안정적인 `0.7.0` 릴리스는 계획되어 있지 않습니다. macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.6.0-beta에서 업그레이드해도 구성, 저장된 리비전 6 세션, 플러그인 권한이 유지됩니다.
 
+> **Windows Beta:** 네이티브 Windows x64는 여전히 제한된 Beta입니다. TUI 및 Headless 세션은 읽기/목록만 지원하며, 데스크톱/Windows Beta 서버는 범위가 제한된 검색, 새 파일 생성, 고정 형식의 MXC PowerShell을 추가합니다. `host_patch`, 덮어쓰기, Skills, Helpers, 플러그인, 백그라운드 작업, 컨테이너, 피어 런타임, Development/Unrestricted 모드가 없습니다. 데스크톱 런처에는 WebView2와 별도로 배포되는 고정 버전 MXC 구성 요소도 필요합니다. macOS/Linux와의 네이티브 Windows 동등성은 동결 후 플랫폼 작업이며, NTFS 체크아웃을 제자리에서 다룰 때 전체 기능을 제공하는 경로입니다. Windows Beta는 위에 설명된 제한된 도구 세트로 NTFS에서 제자리 실행됩니다. 현재 전체 기능을 사용하려면 macOS/Linux 패키지를 사용하세요. WSL2에서는 WSL ext4 파일 시스템에 보관된 저장소에 대해 Linux x86_64 패키지를 실행할 수 있지만, `/mnt/c`의 NTFS 체크아웃은 검증된 전체 기능 경로가 아닙니다. [Windows 패키지 세부 정보](../../packaging/windows/README.md)를 참조하세요.
+
 ## 실제 동작 보기
 
 <p align="center">
