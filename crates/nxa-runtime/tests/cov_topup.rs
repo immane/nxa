@@ -24,7 +24,7 @@
 //!   an accepted tool round resets the allowance;
 //! - a control consumer that disconnects mid-run is classified, never
 //!   silently dropped: an approval-required call is cancelled before any
-//!   dispatch, a dispatch already authorized still runs and records its actual
+//!   dispatch, an already executing call records its actual
 //!   outcome, a denied unknown tool is still recorded, and every such run
 //!   reports a truncated retained view;
 //! - an automatic tool that the policy no longer authorizes is denied
@@ -144,6 +144,7 @@ impl ProviderPort for ScriptedProvider {
 struct RecordingTool {
     spec: ToolSpec,
     executed: AtomicUsize,
+    disconnect_on_execute: StdMutex<Option<mpsc::Receiver<RunEvent>>>,
 }
 
 impl RecordingTool {
@@ -156,6 +157,7 @@ impl RecordingTool {
             )
             .expect("test tool spec is valid"),
             executed: AtomicUsize::new(0),
+            disconnect_on_execute: StdMutex::new(None),
         }
     }
 
@@ -171,6 +173,7 @@ impl ToolPort for RecordingTool {
 
     fn execute(&self, _call: &ToolCall, _context: &ToolContext) -> ToolOutcome {
         self.executed.fetch_add(1, Ordering::SeqCst);
+        drop(self.disconnect_on_execute.lock().unwrap().take());
         ToolOutcome::new(
             ExecutionStatus::Succeeded,
             EffectState::KnownApplied,
@@ -1167,6 +1170,35 @@ fn a_control_consumer_that_disconnects_cancels_an_unanswered_approval() {
 }
 
 #[test]
+fn a_closed_control_channel_prevents_automatic_dispatch() {
+    let bed = make_bed(
+        config(Limits::m0_test(), Policy::m0_test(), false),
+        vec![tool_turn(vec![candidate(
+            "item-0",
+            "prov-ref-0",
+            "host_read",
+            r#"{"path":"src"}"#,
+        )])],
+    );
+    drop(bed.control);
+    test_rt().block_on(async {
+        let accepted = bed.runtime.submit(submit_cmd("gone-before-dispatch")).await;
+        assert_eq!(accepted.reply(), CommandReply::Accepted);
+        let snapshot = await_finalized(&bed.runtime, accepted.run().unwrap()).await;
+        assert_eq!(
+            snapshot.lifecycle(),
+            RunLifecycle::Finalized(RunOutcome::Cancelled)
+        );
+        assert_eq!(bed.read.execution_count(), 0);
+        let summaries = known_outcome_summaries(&snapshot);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].status, ExecutionStatus::Denied);
+        assert_eq!(summaries[0].effect, EffectState::NotStarted);
+        assert!(snapshot.is_content_truncated());
+    });
+}
+
+#[test]
 fn a_control_consumer_that_disconnects_still_records_the_dispatched_outcome() {
     let Bed {
         runtime,
@@ -1187,7 +1219,9 @@ fn a_control_consumer_that_disconnects_still_records_the_dispatched_outcome() {
             stop_turn("unreachable after the disconnect"),
         ],
     );
-    drop(control);
+    // ToolStarted must be delivered before dispatch. Disconnect inside execute
+    // so the outcome is produced after the receiver is gone, without a race.
+    *read.disconnect_on_execute.lock().unwrap() = Some(control);
     let rt = test_rt();
     rt.block_on(async {
         let accepted = runtime.submit(submit_cmd("dispatch-then-gone")).await;

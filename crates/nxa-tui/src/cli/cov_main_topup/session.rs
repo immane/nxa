@@ -31,11 +31,42 @@ async fn backend_session_surface_drives_submit_cancel_and_snapshot() {
     assert!(snapshot.is_some());
     assert_eq!(snapshot.expect("snapshot exists").run(), &run);
 }
-#[tokio::test]
-async fn restored_saved_session_continues_into_the_shared_store() {
+#[test]
+fn restored_saved_session_continues_into_the_shared_store() {
     let directory = session_store_test_directory();
     let checkpoint = saved_checkpoint("sess-tui-continue");
-    let store = open_saved_store(&directory, std::slice::from_ref(&checkpoint));
+    let input = "continued from restored TUI";
+    // Shut down the runtime and its store workers before opening a second writer.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(continue_saved_session(&directory, &checkpoint, input));
+
+    let reopened = open_saved_store(&directory, &[]);
+    let records = reopened
+        .load_source_records(checkpoint.session(), 0, 100)
+        .expect("source history readable");
+    let original = nxa_core::ModelContextItem::user_text("saved conversation").unwrap();
+    let continued = nxa_core::ModelContextItem::user_text(input).unwrap();
+    assert!(
+        records.iter().any(|record| record.item() == &original),
+        "saved history was lost: {records:?}"
+    );
+    assert!(
+        records.iter().any(|record| record.item() == &continued),
+        "TUI continuation was not persisted: {records:?}"
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+async fn continue_saved_session(
+    directory: &std::path::Path,
+    checkpoint: &nxa_core::SessionCheckpoint,
+    input: &str,
+) {
+    let store = open_saved_store(directory, std::slice::from_ref(checkpoint));
     let mut config = defaults_config();
     config.demo = true;
     let template = config.clone();
@@ -56,7 +87,6 @@ async fn restored_saved_session_continues_into_the_shared_store() {
     assert_eq!(sessions.active().front.session, *checkpoint.session());
     assert!(transcript(&sessions.active().front).contains("saved conversation"));
 
-    let input = "continued from restored TUI";
     let slot = sessions.active_mut();
     let command = submit_command(
         slot.front.next_request(),
@@ -73,25 +103,8 @@ async fn restored_saved_session_continues_into_the_shared_store() {
         !reconcile_after_stop(&slot.backend, &mut slot.streams, &mut slot.front, "test").await,
         "follow-up run must reconcile for cleanup"
     );
-    drop(sessions);
-
-    let reopened = open_saved_store(&directory, &[]);
-    let records = reopened
-        .load_source_records(checkpoint.session(), 0, 100)
-        .expect("source history readable");
-    let original = nxa_core::ModelContextItem::user_text("saved conversation").unwrap();
-    let continued = nxa_core::ModelContextItem::user_text(input).unwrap();
-    assert!(
-        records.iter().any(|record| record.item() == &original),
-        "saved history was lost: {records:?}"
-    );
-    assert!(
-        records.iter().any(|record| record.item() == &continued),
-        "TUI continuation was not persisted: {records:?}"
-    );
-    drop(reopened);
-    std::fs::remove_dir_all(directory).unwrap();
 }
+
 #[test]
 fn session_targets_resolve_by_index_label_or_exact_id() {
     let sessions = registry();

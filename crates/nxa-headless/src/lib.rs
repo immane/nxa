@@ -521,15 +521,12 @@ async fn run_task_async(task: &str, mode: &HeadlessMode) -> Result<HeadlessRepor
     finish_run(&runtime, &mut streams, &run, watchdog).await
 }
 
-#[cfg(test)]
-mod cov_encoding_private;
-#[cfg(test)]
-mod cov_topup_private;
 /// Coverage for the private percent-encoding helpers, so the byte-level
 /// contracts `sanitize`/`percent_decode` rely on are pinned without exposing
 /// them in the public API. Fixed tables and exhaustive byte iteration only:
 /// deterministic, and no clock, filesystem, or process involved.
-
+#[cfg(test)]
+mod cov_encoding_private;
 /// Coverage for the private driver arms that the public M0 composition root
 /// cannot reach: the approval counter, the over-limit and empty-eviction
 /// retention guards, the bounded cancel/reconcile helpers, and the record
@@ -540,6 +537,8 @@ mod cov_topup_private;
 /// Every case is a fixed table, an exhaustively built event, or a
 /// synthetic in-memory channel pair: no clock, filesystem, process,
 /// randomness, stuck worker, or gate wait is involved.
+#[cfg(test)]
+mod cov_topup_private;
 
 #[cfg(test)]
 mod tests;
