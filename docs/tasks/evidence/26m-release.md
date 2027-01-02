@@ -1,9 +1,12 @@
 # Task 26M — final beta artifacts, acceptance and release record
 
 **Status (pre-publication):** M0–M4 complete for the `v0.7.0-beta.0` beta/prerelease
-on 2027-01-02; **M5 independent review, M6 publication and M7 final audit pending**.
-Final artifacts are the 22 files produced by the release workflow's build-only
-run (`53272720901`, attempt 2) from clean source commit
+on 2027-01-02; M5 initial review returned **PASS WITH CONDITIONS**, the required
+corrections are applied, and focused recheck plus M6 publication/M7 final audit
+remain pending. Final artifacts are the 22 files from release workflow build-only
+run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
+forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
+resolved the branch ref to source commit
 `e0558d6a9f2fa04aa7be443dc423bdf3448c3183`. No stable `0.7.0` release is planned
 in Task 26. The `0.7` beta uses ad-hoc macOS signing; Developer ID signing and
 notarization remain deferred to a future stable release. Capability,
@@ -24,21 +27,40 @@ and local implementation notes are in
 - Workflow: [`.github/workflows/release.yml`](../../../.github/workflows/release.yml)
   `workflow_dispatch` build-only run
   [`53272720901`](https://github.com/immane/nxa/actions/runs/53272720901)
-  (attempt 2), with `Publish release` skipped and no tag pushed. Attempt 1
-  built Linux, Windows and WebVM successfully but the `macos-15` job was
-  cancelled after approximately 15 minutes in queue before starting; `failed`
-  rerun (`attempt 2`) completed all five jobs successfully:
-  `macos-arm64`, `linux-x86_64`, `windows-x64`, `WebVM i686 musl`,
-  `linux-sandbox`. Exact artifacts were downloaded from attempt 2; no artifact
-  was rebuilt between download, acceptance and publication.
+  (`Publish release` skipped; no tag pushed). The dispatch checked out branch
+  ref `refs/heads/fix/website-manual-provider-setup`; run metadata `head_sha`
+  is `e0558d6a…`, and every job's checkout log records
+  `git log -1` = `e0558d6a9f2fa04aa7be443dc423bdf3448c3183`. Build-attempt
+  attribution:
+  - **Attempt 1** (created 08:32:25Z): `linux-x86_64` job `164976947776`
+    (08:32:30–08:34:36Z, artifact `18454598903` created 08:34:33Z, expires
+    2027-01-09T08:34:31Z) success; `windows-x64` job `164976947881`
+    (08:32:30–08:37:18Z, artifact `18455885762` created 08:37:14Z, expires
+    2027-01-09T08:37:13Z) success; `WebVM i686 musl` job `164976947888`
+    (08:32:30–08:34:25Z, artifact `18454987883` created 08:34:23Z, expires
+    2027-01-09T08:34:21Z) success; `macos-arm64` job `164976947601` was
+    cancelled at 08:47:29Z after about 15 minutes queued before starting;
+    `linux-sandbox` and `Publish release` were skipped.
+  - **Attempt 2** (failed-job rerun started 08:48:28Z): `macos-arm64` job
+    `164982122847` (08:48:33–08:56:06Z, artifact `18456452930` created
+    08:56:01Z, expires 2027-01-09T08:55:59Z) success; `linux-sandbox` job
+    `164984548015` (08:56:09–08:56:22Z) success. The successful attempt-1 jobs
+    were carried forward without rerunning; attempt-2 job records preserve
+    their original 08:32 start times and runner jobs.
+  - The exact downloaded files are under
+    `dist/26m-final/run-53272720901-final/raw/`; the 22-file publication
+    staging directory is `dist/26m-final/release-assets/` (ignored by Git).
+    No artifact was rebuilt after download; these exact bytes were accepted
+    for M4 and staged for M6 publication. GitHub Actions artifacts expire on
+    the timestamps above, so M6 publishes from the staged copies.
 - Toolchains/runners recorded by the run:
   - macOS: `macos-15-arm64` image `20261215.0602`, `rustc 1.101.0
     (4fe83d837 2026-12-22)`, Python 3.12, esbuild 0.28.2, ad-hoc signing.
   - Linux: `ubuntu-24.04`, `rustc 1.101.0 (4fe83d837 2026-12-22)`, Python 3.12,
     esbuild 0.28.2, profile `release-linux-package`.
-  - Windows: `windows-2025`, `rustc 1.101.0 (4fe83d837 2026-12-22)`, Python
-    3.12, MSVC/CMake from the runner image, WebView2 SDK `1.0.4314.35`,
-    profile `release-package`, static CRT.
+  - Windows: `windows-2025-vs2026` image `20261213.340`, `rustc 1.101.0
+    (4fe83d837 2026-12-22)`, Python 3.12, MSVC/CMake from the runner image,
+    WebView2 SDK `1.0.4314.35`, profile `release-package`, static CRT.
   - WebVM: `ubuntu-24.04`, `rustc 1.101.0 (4fe83d837 2026-12-22)`, target
     `i686-unknown-linux-musl`, profile `release-linux-package`, esbuild
     `0.28.2`.
@@ -48,9 +70,7 @@ and local implementation notes are in
   the attempt-1 queue delay (rustc 1.99.0, local Swift/SDK); it was **not**
   used for publication because attempt 2 produced the complete CI artifact set.
   Its acceptance log is retained locally as a cross-check only.
-- CI logs are local under `dist/26m-final/logs/ci-*.log`; the exact downloaded
-  bytes are under `dist/26m-final/run-53272720901-final/raw/` and the 22-file
-  staging directory is `dist/26m-final/release-assets/` (ignored by Git).
+- CI logs are local under `dist/26m-final/logs/ci-*.log`.
 - Post-build commits in this record change documentation and evidence only.
   Product Rust source changed in 0 files between the accepted 26L candidate
   `64a35c3f` and `e0558d6a`; the packaging/script delta is limited to the 26M
@@ -66,25 +86,37 @@ unsigned; Windows beta packages are unsigned with static CRT.
 
 | Asset | Features / contents | Bytes | SHA-256 | Enclosed payload (bytes / SHA-256) |
 | --- | --- | ---: | --- | --- |
-| `nxa-0.7.0-beta.0-aarch64-apple-darwin.dmg` | Full macOS; `tui,web,app,session-tasks-internal`; AppKit/WebKit launcher; ad-hoc signed; strict gate **1,436,998 < 1,474,560** (37,562 B headroom) | 1,436,998 | `010262a5b8878651abe0097c7e3ced60428957302f85e2fd7cc2792301a798d5` | `Contents/Resources/nxa`: 4,557,568 / `135bd1ea66efc70f0d22fbec57c6abff2aa8c7d23a5e594a569c11aaa952bc5e` |
+| `nxa-0.7.0-beta.0-aarch64-apple-darwin.dmg` | Full macOS; `tui,web,app,session-tasks-internal`; AppKit/WebKit launcher; ad-hoc signed; strict gate **1,436,998 < 1,474,560** (37,562 B headroom) | 1,436,998 | `010262a5b8878651abe0097c7e3ced60428957302f85e2fd7cc2792301a798d5` | `Contents/Resources/nxa`: 4,508,400 / `135bd1ea66efc70f0d22fbec57c6abff2aa8c7d23a5e594a569c11aaa952bc5e` |
 | `nxa-0.7.0-beta.0-aarch64-apple-darwin-server-web-tui.tar.gz` | macOS server+web+tui; `tui,web,session-tasks-internal`; Homebrew `nxa`; ad-hoc signed | 2,696,694 | `ef162b532584d89d1b4c745cb99148ccf13f56ef9c9866d01af99744358fe857` | `libexec/nxa/nxa`: 5,689,808 / `9e684b4815f837b7f16ae8a3fbdbbc66700b33b02fc9dfb621ea01a1c76437c9` |
 | `nxa-0.7.0-beta.0-aarch64-apple-darwin-minimal.tar.gz` | macOS minimal; `session-tasks-internal`; Homebrew `nxa-runtime`; ad-hoc signed | 2,081,781 | `9ef1343547dda4f884f9f207513eaca9749592b8ab9229fc0f5d3b83da1ce6e6` | `libexec/nxa/nxa`: 4,259,072 / `2d5716fdcd28f4b077e08bf913539bea79298ce4d7a5244320d635effbfcb2c0` |
 | `nxa-0.7.0-beta.0-x86_64-unknown-linux-gnu-server-web-tui.tar.gz` | Linux server+web+tui; `tui,web,session-tasks-internal` | 2,594,079 | `4a947bd39fb8945b0cc5c2861bd711024bfab39555d7f1b11c67149fecbd22e4` | `libexec/nxa/nxa`: 5,753,352 / `d24f7f4e3509075c38bc4553394e980537573214b30925446872966136f32ac4` |
 | `nxa-0.7.0-beta.0-x86_64-unknown-linux-gnu-minimal.tar.gz` | Linux minimal; `session-tasks-internal` | 2,000,209 | `aa8ed3557530750c2aaaf630c803a3b550dab2e3f8d3c9b42ffd92b656a3740c` | `libexec/nxa/nxa`: 4,222,176 / `288a8fe4dfb4fd2cbb47282c1a7bb670e0c417576f5d99b5f04e79ea781d1976` |
-| `nxa-0.7.0-beta.0-x86_64-pc-windows-msvc.zip` | Windows Full desktop/portable; `windows-beta`; static CRT; WebView2 SDK `1.0.4314.35` | 2,908,923 | `18a7777fa49184d31cb0629226b3301305ec37ef78881eb5a580521b9d7c31d0` | `nxa-cli.exe`: 7,155,712 / `ecbff3e990c1cca3410a4d32ed86189e72c73be6227c4d6706762cc9c9af896a`; launcher `nxa.exe`: 374,272 / `ada3b22cacbecdb20cb2309d178289b12fcf969ebde56c43d55cbc327f2e5a40` |
+| `nxa-0.7.0-beta.0-x86_64-pc-windows-msvc.zip` | Windows Full desktop/portable; default `tui,web,app` plus `windows-beta`; static CRT; WebView2 SDK `1.0.4314.35` | 2,908,923 | `18a7777fa49184d31cb0629226b3301305ec37ef78881eb5a580521b9d7c31d0` | `nxa-cli.exe`: 7,155,712 / `ecbff3e990c1cca3410a4d32ed86189e72c73be6227c4d6706762cc9c9af896a`; launcher `nxa.exe`: 374,272 / `ada3b22cacbecdb20cb2309d178289b12fcf969ebde56c43d55cbc327f2e5a40` |
 | `nxa-0.7.0-beta.0-x86_64-pc-windows-msvc-minimal.tar.gz` | Windows minimal; `session-tasks-internal`; static CRT | 1,850,990 | `bbdb15a2080549fce2d64beb9429b19a3a6613f3a014db611c1af611fd3ab827` | `nxa-cli.exe`: 4,735,488 / `7be0402e24a7e24f43171e68c60d70d0cb6137d27c74a0b8be92b2c513972838` |
 | `nxa-i686-linux-musl` | unchanged WebVM i686 static musl; ELF 32-bit Intel 80386 | 5,290,844 | `e0e246fbcf885547e21b5c569162c4ec5031613dd2176258431858eff4c227aa` | same payload |
 | `nxa-darwin-arm64.tgz` | legacy fixed-name server+web+tui install bundle | 2,700,142 | `df7679fa86d3d908660012fe74593452e7095ebe9fcb5b29faad4541aa4771c5` | includes server-web-tui payload above |
 | `nxa-linux-x64.tgz` | legacy fixed-name server+web+tui install bundle | 2,605,345 | `b323e634c37aeaa04092f3a1fbb4055924ff8778fc13ff4a782d6571d2304096` | includes server-web-tui payload above |
 | `nxa-windows-x64.exe` | legacy fixed-name Windows Full CLI | 7,155,712 | `ecbff3e990c1cca3410a4d32ed86189e72c73be6227c4d6706762cc9c9af896a` | identical to Full ZIP `nxa-cli.exe` |
 
-The macOS DMG's mounted `Contents/Resources/nxa` hash matches the pinned
-`135bd1ea…` above; `Info.plist` `CFBundleShortVersionString` is `0.7.0` and
-the multicall reports `nxa 0.7.0-beta.0`. Windows fixed-name executable equals
-the ZIP `nxa-cli.exe`; the minimal archive contains only `LICENSE`,
-`manifest.json` and `nxa-cli.exe`. All manifests record `source_dirty: false`,
-`source_commit: e0558d6a…`, version `0.7.0-beta.0`, variant/features and
-platform relevant fields.
+The macOS DMG's mounted `Contents/Resources/nxa` size/hash matches
+4,508,400 bytes / `135bd1ea…`; `Info.plist` `CFBundleShortVersionString` is
+`0.7.0` and the multicall reports `nxa 0.7.0-beta.0`. The Full DMG payload is
+built by `scripts/package-macos-dmg.sh` with the default `tui,web,app` features
+plus `tui,web,app,session-tasks-internal`, `CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z`
+and the size-oriented LLVM flags (no machine outliner, compact non-canonical
+unwind, no misched, basic regalloc, ext-tsp, inline threshold 5) targeting
+macOS 13; this is why the Full payload is smaller than the server-web-tui
+payload. Windows fixed-name executable equals the ZIP `nxa-cli.exe`; the
+minimal archive contains only `LICENSE`, `manifest.json` and `nxa-cli.exe`.
+The four Unix terminal archive manifests record `source_commit: e0558d6a…`,
+`source_dirty: false`, empty tracked diff, no untracked files, version
+`0.7.0-beta.0`, rustc/profile and features; the Windows ZIP and minimal archive
+manifests record `build_revision: e0558d6a…`/version/static CRT/features (the
+Windows build refuses dirty trees and has no `source_dirty` field). The DMG,
+legacy bundles, fixed-name `.exe` and i686 binary have no embedded manifest;
+their provenance rests on the clean CI checkout at `e0558d6a…`, matching
+job/artifact logs and verified sidecars. `package-variant.txt` is local to the
+DMG build directory and not packaged in the DMG.
 
 ## M4 — exact-artifact acceptance
 
@@ -171,8 +203,9 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
 
 ### Windows (native CI verification + host-side structural checks)
 
-- Native `windows-2025` CI job built the Full ZIP and minimal `.tar.gz` from
-  clean `e0558d6a` (static CRT, WebView2 SDK `1.0.4314.35`) and verified:
+- Native `windows-2025-vs2026` CI job built the Full ZIP and minimal `.tar.gz`
+  from clean `e0558d6a` (static CRT, WebView2 SDK `1.0.4314.35`; Full uses
+  default `tui,web,app` plus `windows-beta`) and verified:
   `check-windows-package.py` (manifest, checksum, file hashes, PE subsystems,
   CLI version `0.7.0-beta.0`), `check-release-cli.py` on Full/minimal (no
   simulation markers, configuration, one-shot/Headless/TUI dispatch or
@@ -184,11 +217,17 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   structure/manifest/version/source revision/`windows-beta` features, all
   file hashes, PE headers, minimal archive manifest/hashes, and confirmed
   `nxa-windows-x64.exe` is byte-identical to ZIP `nxa-cli.exe`.
+- The 26M prerequisite runtime probes (loopback Web 200/503, explicit
+  Development/Unrestricted and peer-entry refusals, minimal history smoke) were
+  run on the earlier `36ecd429` Windows packages, not on these final `e0558d6a`
+  bytes; they are prerequisite-build historical evidence only. Full/minimal
+  final Windows acceptance is the native CI package/CLI/session verification
+  and host-side structural checks above.
 - Windows interactive desktop/WebView2/tray, real MXC download/use and native
   PowerShell/Git existing-file run-and-repair acceptance remain unverified for
   this beta; frozen `windows-beta` limits and the [Task 26W](../26w-windows-platform-parity.md)
-  follow-up sequence apply. 26L native Cargo evidence and 26M prerequisites
-  Windows runtime probes remain the platform-test reference.
+  follow-up sequence apply. 26L native Cargo evidence remains the
+  platform-test source reference.
 
 ### i686 WebVM
 
@@ -230,10 +269,65 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   actual `brew install immane/tap/nxa` / `nxa-runtime` verification are M6
   post-publication steps because their URLs require published release assets.
 
+## M6 publication plan (requires explicit authorization)
+
+- **Tag target and main reachability:** merge this branch into `main` through a
+  pull request after M5 recheck; tag `v0.7.0-beta.0` is an annotated tag on the
+  resulting `main` merge commit (exact commit SHA recorded before tagging and
+  in the M7 addendum). The tag target is a later documentation/evidence-only
+  commit after build source `e0558d6a`; verify
+  `git diff --name-only e0558d6a..<tag>` contains only docs/evidence files and
+  that `docs/releases/v0.7.0-beta.0.md` is present at the tag.
+- **Prevent a fresh tag-triggered build:** `.github/workflows/release.yml` runs
+  on `push: tags: v*` and would rebuild and publish from its own bytes. Before
+  creating the tag, temporarily disable the workflow
+  (`gh workflow disable release.yml -R immane/nxa`), create the annotated tag
+  at the approved `main` commit, confirm no new `Release` workflow run starts,
+  and create the release from the 22 reviewed staged files. Re-enable the
+  workflow (`gh workflow enable release.yml -R immane/nxa`) immediately after
+  release creation and record both commands and the absence of any new Release
+  run.
+- **Publication command and notes:** append the same `## SHA-256` fenced block
+  of all 11 sidecars in sorted order that `.github/workflows/release.yml`
+  generates to a temporary copy of `docs/releases/v0.7.0-beta.0.md`, then run
+  from `dist/26m-final/release-assets/`:
+
+  ```sh
+  gh release create v0.7.0-beta.0 --verify-tag --prerelease \
+    --title "nxa v0.7.0-beta.0" --notes-file <release-notes-with-hashes> \
+    nxa-0.7.0-beta.0-* nxa-darwin-arm64.tgz* nxa-linux-x64.tgz* \
+    nxa-windows-x64.exe* nxa-i686-linux-musl*
+  ```
+
+  No `--latest` and no stable `0.7.0` tag/release. The release is a
+  prerelease; verify `isPrerelease: true` and no stable `0.7.0` exists.
+- **Post-publication verification:** query the release API for tag, prerelease
+  flag, URL, and the exact 22 asset names/sizes/digests; download all 22 assets
+  into a fresh directory and compare their SHA-256 hashes with the staged
+  reviewed copies and sidecars. Verify the GitHub Latest endpoint still
+  resolves to `v0.6.1-beta` (non-prerelease), so `scripts/get.sh`/`get.ps1`
+  continue installing `v0.6.1-beta` while `v0.7.0-beta.0` is an explicit
+  prerelease download; record the observed result. The Vercel deploy hook is
+  **not** triggered manually (the publish job is skipped and no hook URL/secret
+  is available); any automatic website deployment from the `main` merge/push
+  is recorded in M7, and the website release downloader can pick up
+  `v0.7.0-beta.0` on its next deployment.
+- **Homebrew:** after assets are public, push `Formula/nxa.rb` and
+  `Formula/nxa-runtime.rb` to `immane/homebrew-tap` (`main`), run
+  `brew install immane/tap/nxa` and `brew install immane/tap/nxa-runtime`
+  separately (they conflict), verify version/config/TUI or disabled-TUI tests,
+  and uninstall each before recording the results and tap commit.
+- **M7 final audit:** Opus reviews the published proof, downloaded hashes,
+  Homebrew results, README/status updates and closure wording; resolve findings,
+  mark 26M complete, update Task 26 status and delete the temporary plan file
+  only after final PASS.
+
 ## Review and publication status
 
-- **M5 independent review:** pending before publication.
-- **M6 publication:** pending explicit authorization; planned as annotated tag
-  `v0.7.0-beta.0` and prerelease with these 22 exact reviewed bytes, then
-  downloaded-hash verification.
+- **M5 independent review:** initial read-only Claude Opus 5.5 review on
+  2027-01-02 returned **PASS WITH CONDITIONS**; required corrections applied
+  (provenance/attempt attribution, manifest limits, publication plan,
+  acquisition limits, security/Task 26 document updates, Windows final-byte
+  boundary and effective features); focused recheck pending.
+- **M6 publication:** pending explicit authorization.
 - **M7 final audit and cleanup:** pending.

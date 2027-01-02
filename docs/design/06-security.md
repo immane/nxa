@@ -28,17 +28,19 @@ External development approvals offer allow once, allow the displayed directory f
 
 The loopback server includes `session_directory` in approval JSON (`null` when unavailable). `POST /sessions/{session}/runs/{run}/approve` accepts the existing `approval` and `call` identities plus optional `scope`: `once` (default) or `session-directory`. It accepts no client-selected directory; the runtime resolves the offered directory from the pending call. Stale, consumed, cancelled, or changed targets cannot create a directory grant.
 
-## Planned local tool permission modes
+## Local tool permission modes
 
-[Task 26](../tasks/26-final-core-boundary-and-freeze.md) targets `0.7.0`.
-The following interface is planned, not available in `0.6.x`. CLI, TUI, Web,
-desktop, Server and Headless share one runtime policy for enabled local tools.
+[Task 26](../tasks/26-final-core-boundary-and-freeze.md) shipped this interface in the `0.7`
+beta (`0.7.0-beta.0`). It is not available in `0.6.x`. CLI, TUI, Web, desktop,
+Server and Headless share one runtime policy for enabled local tools; the
+Windows Beta remains Strict-only and refuses explicit Development/Unrestricted
+selections as recorded in [Task 26](../tasks/26-final-core-boundary-and-freeze.md).
 
 | `--permission-mode` / `tools.permission_mode` | File access and approvals | Command execution |
 | --- | --- | --- |
 | `strict` | Project-scoped reads; approve each mutation and command | Required OS sandbox with narrow reads and project-only writes |
 | `development` | Automatic project/temp access; approve additional file scopes | Required OS sandbox with broader reads and scoped writes |
-| `unrestricted` | Any path the OS user can access, including sensitive paths; no tool approvals | Native execution in any accessible directory, full inherited environment and OS-permitted networking |
+| `unrestricted` | Any path the OS user can access, including sensitive paths; no tool approvals | Native execution in any accessible directory; inherited environment except the configured operator bearer variable (C3), and OS-permitted networking |
 
 Keep Development as the default where real tools already default to it.
 Preserve `--strict-tools` as a Strict alias and reject conflicting explicit
@@ -52,9 +54,13 @@ Strict and Development retain their existing sandbox and network policies.
 In Unrestricted, the operator supplies isolation outside NXA, for example
 with a dedicated Linux guest under v86 or VMware, or an SBX environment.
 NXA skips sandbox probes and imposes no project jail, protected-path filter,
-environment filtering or tool network restriction. Commands run as the
-launching OS user and can access that user's files and environment secrets.
-Treat the entire guest, including mounted shares, as accessible to commands.
+tool network restriction or general environment filtering. The server resolves
+the configured `--auth-token-env` variable name and removes that single variable
+from native child environments (C3); provider credentials and other inherited
+variables remain, and a deliberate same-user inspection of the parent server
+process can still read the bearer. Commands run as the launching OS user and can
+access that user's files and environment secrets. Treat the entire guest,
+including mounted shares, as accessible to commands.
 
 This mode changes local tool execution only. Server authentication, scoped
 peer grants, delegation limits, budgets, cancellation, process reaping,

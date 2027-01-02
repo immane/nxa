@@ -41,7 +41,7 @@ Only build a minimal external reference host and representative test clients
 here. [Tasks 27+](27-external-extension-host-and-ecosystem.md) own the
 production host and every product feature built on this boundary.
 
-Freeze one [local tool permission model](../design/06-security.md#planned-local-tool-permission-modes)
+Freeze one [local tool permission model](../design/06-security.md#local-tool-permission-modes)
 for all clients. Preserve Strict and Development and add operator-selected
 Unrestricted for environments where an external VM supplies isolation.
 
@@ -376,7 +376,9 @@ and fixtures in the contracts before freezing them.
   run creation refunds quota and retains the refusal; after creation the host
   retains 201 and run correlation while the caller receives 401. The durable
   failure test confirms one provider request before a failed receipt commit,
-  interrupted recovery and no retry. Joint authority review remains open.
+  interrupted recovery and no retry. Joint authority review passed in the final
+  joint security and acceptance review; see
+  [26E–26I validation](evidence/26e-i-validation.md#final-joint-security-and-acceptance-review).
 
 ## 26J–M: Acceptance and release
 
@@ -475,8 +477,11 @@ and fixtures in the contracts before freezing them.
   release in Task 26. Developer ID signing and stable-release notarization
   remain deferred to a future stable release. Publish the `0.7` beta/prerelease
   and hand off to [26WA and 26WB](26w-windows-platform-parity.md#development-order)
-  before Task 27. Current prerequisites, local beta packaging results
-  and blockers: [26m-prerequisites.md](evidence/26m-prerequisites.md).
+  before Task 27. Current freeze, artifacts, acceptance and capability records:
+  [26m-release.md](evidence/26m-release.md) and
+  [26m-capability-matrix.md](evidence/26m-capability-matrix.md); historical
+  local prerequisites and implementation notes:
+  [26m-prerequisites.md](evidence/26m-prerequisites.md).
 
 ## After the freeze
 

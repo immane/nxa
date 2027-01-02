@@ -1,10 +1,12 @@
 # Peer negotiation and execution policy — candidate 3
 
 **Task 26C.1 design, wire revision 2.** Candidate numbers track draft edits.
-The [26D transport check](#private-transport-check) implements only discovery
-and an isolated round trip. Authority, policy and receipt values below are
-inputs to 26E–I; no runtime capability has been advertised by this check.
-The [26B probes](../measurements.md#task-26b--integrated-feasibility)
+The [26D transport check](#private-transport-check) implements discovery and
+an isolated round trip and advertises only `transport.check.v1`; the separate
+`--peer-runtime`, `--peer-history` and `--peer-stdio` profiles are
+experimental/test-only paths in the `0.7` beta. Authority, policy and receipt
+values below are implemented inputs to 26E–I; production host work remains
+Task 27. The [26B probes](../measurements.md#task-26b--integrated-feasibility)
 are measurement fixtures, not a protocol implementation. See the
 [consumer audit](../tasks/evidence/26a-consumers.md) for the current gaps.
 
@@ -663,7 +665,7 @@ different call. No raw credentials or project paths in discovery or errors.
 
 ## Local permission selection
 
-Apply the [security model](../design/06-security.md#planned-local-tool-permission-modes)
+Apply the [security model](../design/06-security.md#local-tool-permission-modes)
 at startup. `--permission-mode strict|development|unrestricted` is a single
 case-sensitive option for real local tools. The corresponding [operational
 setting](05-configuration.md) is `defaults.tools.permission_mode` or

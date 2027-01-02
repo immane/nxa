@@ -191,7 +191,8 @@ Python 3.14.3. Logs are local under `dist/26m-windows/logs/` (ignored).
   matches the Full `nxa-cli.exe` payload digest and passed
   `check-release-cli.py`.
 
-Verification on the final packages (logs under `dist/26m-windows/logs/`):
+Verification on the historical `36ecd429` local Windows packages (not the
+final `e0558d6a` release bytes; logs under `dist/26m-windows/logs/`):
 
 - `python -B scripts/check-windows-package.py` on the Full ZIP extracted to
   `nxa 安装 with spaces`: passed (checksum, manifest, file hashes, PE subsystems,
