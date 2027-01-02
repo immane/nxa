@@ -1,14 +1,13 @@
 # Task 26M — final beta artifacts, acceptance and release record
 
-**Status:** M0–M6 complete for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02:
+**Status:** M0–M7 complete for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02:
 `v0.7.0-beta.0` is published as a GitHub prerelease with the exact 22 reviewed
-bytes, Homebrew formulae are published and installed/verified, and M5
-independent review is **PASS**. README/translation publication updates and
-Task 26 closure wording are on post-release docs commit `d91ed71f`; M7 initial
-audit returned PASS WITH CONDITIONS and the four required documentation
-corrections have been applied, with focused recheck pending before the
-post-release docs PR merges to `main`. Final artifacts are the 22 files from release workflow build-only
-run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
+bytes, Homebrew formulae are published and installed/verified, and M5 and M7
+independent reviews are **PASS**. README/translation publication updates and
+Task 26 closure wording are on post-release docs commits `d91ed71f` and
+`c1e8c288` (closure PR #226); the temporary orchestration plan was deleted
+after final M7 PASS. Final artifacts are the 22 files from release workflow
+build-only run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
 forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
 resolved the branch ref to source commit
 `e0558d6a9f2fa04aa7be443dc423bdf3448c3183`. No stable `0.7.0` release is planned
@@ -439,10 +438,16 @@ Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
   and addendum before merge; correct README/translation hero size from 1.38
   MiB to 1.37 MiB; replace Task 27's stale `0.7.0` binary reference; remove
   redundant Full-DMG feature wording.
-- Corrections applied on the post-release docs branch (child of `d91ed71f`);
-  focused recheck result and final closure record are recorded after the
-  recheck and closure PR merge.
-- Logs: `dist/26m-final/logs/m7-review.md`, `m7-recheck.md`.
+- Corrections applied in commit `c1e8c288` (child of post-release docs commit
+  `d91ed71f`).
+- Focused recheck verdict: **PASS** with no remaining required corrections.
+- Closure record: post-release docs `d91ed71f` and `c1e8c288` merge to `main`
+  via PR #226; the temporary `/Users/lam/.opencode/plan/26m-orchestration.md`
+  was deleted after final PASS and confirmed absent. Automatic website
+  deployment from the `main` merge is the successful GitHub Pages run
+  `53280532570` (`dist/26m-final/logs/pages-run.json`).
+- Logs: `dist/26m-final/logs/m7-review.md`, `m7-recheck.md` (saved from the
+  focused recheck).
 
 ## Review and publication status
 
@@ -450,5 +455,6 @@ Initial static, read-only audit by **Claude Opus 5.5** through **Kiro CLI
   focused recheck on 2027-01-02).
 - **M6 publication:** complete and verified on 2027-01-02 (prerelease, exact
   22 bytes, Homebrew tap/install; see above).
-- **M7 final audit and cleanup:** initial PASS WITH CONDITIONS; corrections
-  applied, focused recheck and post-release `main` merge/plan cleanup pending.
+- **M7 final audit and cleanup:** **PASS** after focused recheck; post-release
+  docs closure PR #226 merged to `main`; temporary plan file deleted and
+  confirmed absent.

@@ -482,8 +482,8 @@ and fixtures in the contracts before freezing them.
   [`v0.7.0-beta.0`](https://github.com/immane/nxa/releases/tag/v0.7.0-beta.0)**
   (annotated tag on `main` merge `081b440c`; 22 assets from clean build source
   `e0558d6a`, exact bytes downloaded and hash-matched; Homebrew `immane/tap`
-  `nxa` and `nxa-runtime` verified with actual installs; M5 independent review
-  PASS). Freeze, artifacts, acceptance and capability records:
+  `nxa` and `nxa-runtime` verified with actual installs; M5 and M7 independent
+  review PASS). Freeze, artifacts, acceptance and capability records:
   [26m-release.md](evidence/26m-release.md) and
   [26m-capability-matrix.md](evidence/26m-capability-matrix.md); historical
   local prerequisites and implementation notes:
