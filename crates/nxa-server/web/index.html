@@ -234,6 +234,7 @@
       <button type="button" data-settings-section="appearance-panel" aria-controls="appearance-panel" aria-current="page" data-i18n>Appearance</button>
       <button type="button" data-settings-section="theme-panel" aria-controls="theme-panel" data-i18n>Theme</button>
       <button type="button" data-settings-section="connection-form" aria-controls="connection-form" data-i18n>Connection</button>
+      <button type="button" data-settings-section="session-panel" aria-controls="session-panel" data-i18n>Session</button>
       <button type="button" data-settings-section="thinking-form" aria-controls="thinking-form" data-i18n>Thinking</button>
       <button type="button" data-settings-section="projects-block" aria-controls="projects-block" data-i18n>Projects</button>
       <button type="button" data-settings-section="container-block" aria-controls="container-block" data-i18n>Execution</button>
@@ -394,6 +395,20 @@
       <p class="dialog-status status" id="connection-detail" role="status">No request made yet.</p>
       <p id="desktop-sign-in" hidden><a href="nxa://sign-in" data-i18n>Sign in with nxa</a></p>
     </form>
+    <section class="settings-panel" id="session-panel" aria-labelledby="session-title" hidden>
+      <h3 id="session-title" data-i18n>Session</h3>
+      <div class="range-field">
+        <label for="session-verbosity" data-i18n>Verbosity</label>
+        <select id="session-verbosity" aria-describedby="verbosity-hint">
+          <option value="none" data-i18n>None · Hide activity when the run ends</option>
+          <option value="low" data-i18n>Low · Collapse activity into one line</option>
+          <option value="medium" selected data-i18n>Medium · Default view</option>
+          <option value="high" data-i18n>High · Expand everything except thoughts</option>
+          <option value="full" data-i18n>Full · Expand everything</option>
+        </select>
+        <p class="hint" id="verbosity-hint" data-i18n>None and Low show only the latest active step. This display setting applies to all sessions on this device.</p>
+      </div>
+    </section>
     <form class="settings-panel" id="thinking-form" aria-labelledby="thinking-title" hidden>
       <h3 id="thinking-title" data-i18n>Task thinking</h3>
       <label for="task-thinking" data-i18n>Task thinking</label>

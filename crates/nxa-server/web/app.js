@@ -12,6 +12,7 @@ void installLocalePicker(document, document.querySelector('#ui-language'));
 const dom = {
   root: document.documentElement,
   theme: document.querySelector('#theme'),
+  verbosity: document.querySelector('#session-verbosity'),
   settings: document.querySelector('#settings'),
   openSettings: document.querySelector('#open-settings'),
   closeSettings: document.querySelector('#close-settings'),
@@ -235,6 +236,7 @@ const dom = {
 };
 
 const state = {
+  verbosity: 'medium',
   connected: false,
   hasAuthenticated: false,
   connecting: false,
@@ -310,6 +312,26 @@ const pendingText = new Map();
 let textFrame = 0;
 
 /* Appearance */
+
+const verbosityKey = 'nxa.session.verbosity';
+try {
+  const saved = localStorage.getItem(verbosityKey);
+  if ([...dom.verbosity.options].some(option => option.value === saved)) state.verbosity = saved;
+} catch {
+  // Storage can be disabled in a private window.
+}
+dom.verbosity.value = state.verbosity;
+dom.verbosity.addEventListener('change', () => {
+  state.verbosity = dom.verbosity.value;
+  refreshVerbosity();
+  for (const view of state.parkedSessions.values()) view.verbosityChanged = true;
+  if (state.pinned) scrollToBottomSoon();
+  try {
+    localStorage.setItem(verbosityKey, state.verbosity);
+  } catch {
+    // Keep the selection for this page.
+  }
+});
 
 const themes = new Set([
   'system',
@@ -466,6 +488,139 @@ function setStatus(element, text, stateName, localize = false, values) {
   else delete element.dataset.state;
 }
 
+/* Session activity */
+
+const activitySelector = '.tool-card, .command-group, .helper-card';
+// Keep counts and timing on the underlying rows across verbosity changes.
+const activityBlocks = new WeakMap();
+
+function trackActivity(row, previous) {
+  const run = state.historyRender?.run ?? state.run;
+  let block = activityBlocks.get(previous);
+  if (!block || block.run !== run || block.finished) {
+    block = { run, history: Boolean(state.historyRender), count: 0, started: null, ended: null };
+    if (!state.historyRender) {
+      state.runBlocks ??= [];
+      state.runBlocks.push(block);
+    }
+  }
+  block.count++;
+  block.last = row;
+  if (state.liveTiming && !state.historyRender && !state.replayingSession) {
+    const now = performance.now();
+    block.started ??= now;
+    block.ended = now;
+  }
+  activityBlocks.set(row, block);
+}
+
+function endActivity(row) {
+  const block = activityBlocks.get(row);
+  if (block && block.started !== null) block.ended = performance.now();
+  updateActivity(row);
+}
+
+function activityTitle(summary, block) {
+  const { count, started, ended } = block;
+  const title = node('span', 'activity-title');
+  if (started !== null && ended > started) {
+    const elapsed = Math.round((ended - started) / 1000);
+    const minutes = Math.floor(elapsed / 60);
+    const seconds = elapsed % 60;
+    const duration = ended - started < 1000 ? 'Worked for <1s'
+      : minutes ? 'Worked for {minutes}m {seconds}s' : 'Worked for {seconds}s';
+    title.append(label(node('span'), duration, { minutes, seconds }), node('span', '', ' · '));
+  }
+  title.append(label(node('span'), count === 1 ? '1 step' : '{count} steps', { count }));
+  summary.replaceChildren(title);
+}
+
+function compactActivity() {
+  return state.verbosity === 'none' || state.verbosity === 'low';
+}
+
+function setActivityOpen(card, normal = false) {
+  card.dataset.normalOpen = String(normal);
+  if (compactActivity()) card.open = false;
+  else if (state.verbosity === 'full' || state.verbosity === 'high') {
+    card.open = state.verbosity === 'full' || !card.classList.contains('reasoning-card');
+  } else card.open = normal;
+}
+
+function lastActivity(target) {
+  const last = target.lastElementChild;
+  return last?.className === 'activity-group' ? last.lastElementChild : last;
+}
+
+function latestRunningActivity(group) {
+  for (let row = group.lastElementChild; row !== group.firstElementChild; row = row.previousElementSibling) {
+    if (row.dataset.streaming === 'true') return row;
+    if (row.dataset.state !== 'running') continue;
+    if (row.className !== 'command-group') return row;
+    // Parallel commands can finish out of order, leaving an older command active.
+    for (let command = row.lastElementChild.lastElementChild; command; command = command.previousElementSibling) {
+      if (command.dataset.state === 'running') return command;
+    }
+  }
+  return null;
+}
+
+function updateActivity(row) {
+  const group = row.parentElement;
+  if (group?.className !== 'activity-group' || state.historyRender) return;
+  refreshActivityGroup(group);
+}
+
+function refreshActivityGroup(group) {
+  const block = activityBlocks.get(group.lastElementChild);
+  const summary = group.firstElementChild;
+  if (block.finished || block.history) {
+    group.dataset.state = 'done';
+    group.open = false;
+    group.hidden = state.verbosity === 'none';
+    if (!group.hidden) activityTitle(summary, block);
+    return;
+  }
+  const running = latestRunningActivity(group);
+  group.hidden = false;
+  group.dataset.state = running ? 'running' : 'waiting';
+  const title = (running || group.lastElementChild).firstElementChild;
+  summary.firstElementChild.textContent = title.querySelector('.tool-name, .command-group-label, .helper-card-title').textContent;
+  const preview = title.querySelector('.tool-target, .reasoning-preview');
+  const text = preview && !preview.hidden ? preview.textContent.slice(-500).trimEnd() : '';
+  summary.children[1].textContent = text.slice(text.lastIndexOf('\n') + 1);
+  summary.lastElementChild.textContent = running ? '' : title.querySelector('.tool-status, .helper-card-status')?.textContent || '';
+}
+
+function groupActivity(row) {
+  let group = row.previousElementSibling;
+  if (group?.className !== 'activity-group' || activityBlocks.get(group.lastElementChild) !== activityBlocks.get(row)) {
+    group = node('details', 'activity-group');
+    const summary = node('summary');
+    summary.append(node('span', 'tool-name'), node('span', 'tool-target'), node('span', 'tool-status'));
+    group.append(summary);
+    state.historyRender?.activityGroups.push(group);
+    if (row.dataset.historySequence) group.dataset.historySequence = row.dataset.historySequence;
+    row.before(group);
+  }
+  group.append(row);
+  if (row.dataset.historySequence) group.dataset.historySequenceEnd = row.dataset.historySequenceEnd || row.dataset.historySequence;
+}
+
+function refreshVerbosity() {
+  for (const group of dom.conversation.querySelectorAll('.activity-group')) {
+    group.firstElementChild.remove();
+    group.replaceWith(...group.children);
+  }
+  for (const card of dom.conversation.querySelectorAll(`${activitySelector}, .tool-arguments, details.run-detail`)) {
+    setActivityOpen(card, card.dataset.normalOpen === 'true');
+    if (compactActivity() && card.matches(activitySelector) && !card.closest('.command-group-body')) {
+      groupActivity(card);
+    }
+  }
+  for (const group of dom.conversation.querySelectorAll('.activity-group')) refreshActivityGroup(group);
+}
+
 function setRunStatus(text, stateName, values) {
   if (state.historyRender) return;
   setStatus(dom.runStatus, text, stateName, true, values);
@@ -598,6 +753,9 @@ function flushText() {
   }
   if (!pendingText.size) return;
   for (const [textNode, text] of pendingText) textNode.appendData(text);
+  for (const record of state.reasoningItems.values()) {
+    if (pendingText.has(record.previewText)) updateActivity(record.card);
+  }
   pendingText.clear();
   for (const record of state.reasoningItems.values()) scrollReasoning(record);
   if (state.pinned) scrollToBottom();
@@ -614,14 +772,25 @@ function queueText(textNode, text) {
 }
 
 function appendNode(element) {
-  closeCommandGroup((state.historyRender?.target || dom.conversation).lastElementChild);
+  const target = state.historyRender?.target || dom.conversation;
+  const previous = lastActivity(target);
+  closeCommandGroup(previous);
   if (state.historyRender) {
     element.dataset.historySequence = String(state.historyRender.sequence);
-    state.historyRender.target.append(element);
-    return;
+  } else flushText();
+  target.append(element);
+  if (element.matches(activitySelector)) {
+    trackActivity(element, previous);
+    setActivityOpen(element, element.open);
+    if (compactActivity()) {
+      groupActivity(element);
+      updateActivity(element);
+    }
+  } else if (element.classList.contains('run-card')) {
+    const error = element.querySelector('details.run-detail');
+    if (error) setActivityOpen(error, error.open);
   }
-  flushText();
-  dom.conversation.append(element);
+  if (state.historyRender) return;
   dom.welcome.hidden = true;
   dom.conversation.hidden = false;
   if (state.pinned) scrollToBottom();
@@ -2940,9 +3109,11 @@ function renderHistory(items, target) {
   state.tools = new Map();
   state.delegateJobs = new Map();
   target.replaceChildren();
-  state.historyRender = { target, sequence: 0 };
+  state.historyRender = { target, sequence: 0, activityGroups: [] };
   try {
     renderHistoryItems(items);
+    // Summarize each group once after all saved outcomes are known.
+    for (const group of state.historyRender.activityGroups) refreshActivityGroup(group);
   } finally {
     state.historyRender = null;
     state.tools = tools;
@@ -3465,6 +3636,8 @@ function messageInsertionText(event) {
 }
 
 function resetRunState() {
+  state.runBlocks = null;
+  state.liveTiming = false;
   state.imageRetry = null;
   state.run = null;
   state.active = false;
@@ -3495,6 +3668,7 @@ function resetRunState() {
 // existing nodes and state together; the independently owned stream can keep
 // receiving events while the DOM is detached.
 const PARKED_SESSION_FIELDS = [
+  'runBlocks', 'liveTiming',
   'session', 'sessionTitle', 'sessionProvider', 'sessionModel', 'sessionProjectId',
   'sessionDelegation', 'sessionDelegationActive', 'sessionExecution', 'selection', 'savedView',
   'run', 'active', 'runTerminal', 'inFlightUnknown', 'cancelRequested',
@@ -3577,8 +3751,10 @@ function leaveCurrentSession() {
 function showParkedSession(id, view) {
   state.parkedSessions.delete(id);
   Object.assign(state, view.fields);
+  if (view.events.length) state.liveTiming = false;
   state.streaming = state.sessionStreams.get(id)?.receiving === true;
   dom.conversation.replaceChildren(...view.nodes);
+  if (view.verbosityChanged) refreshVerbosity();
   dom.conversation.hidden = !dom.conversation.childElementCount;
   dom.welcome.hidden = !dom.conversation.hidden;
   dom.message.value = view.draft;
@@ -4158,6 +4334,8 @@ async function sendMessage({ steer = false } = {}) {
     startDisplayingRun(reply.run, display, imageFiles.length ? {
       text: draft, files: textFiles,
     } : null, queued ? null : pending);
+    // Only a freshly submitted run has a known live stream, unlike restored or replayed runs.
+    state.liveTiming = true;
     renderSidebarTree();
   } catch (error) {
     if (error instanceof ApiError) {
@@ -4254,6 +4432,7 @@ function continuesAssistantReply() {
 /* SSE */
 
 async function attachStream({ automatic = false } = {}) {
+  if (automatic) state.liveTiming = false;
   if (!state.session || !state.run || state.runTerminal || !state.connected) return;
   if (!automatic) setRunStatus('Connecting to run…', 'busy');
   return connectSessionStream(state.session, state.run);
@@ -4289,6 +4468,7 @@ function streamIsCurrent(stream) {
 }
 
 async function connectSessionStream(session, run, retries = 0) {
+  if (retries && state.session === session && state.run === run) state.liveTiming = false;
   stopSessionStream(session);
   const controller = new AbortController();
   const stream = { session, run, controller, credential: state.credential, receiving: false };
@@ -4493,6 +4673,7 @@ function hasStreamGap(previous, next) {
 }
 
 function showStreamGap() {
+  state.liveTiming = false;
   addNotice(
     'warning',
     'Some earlier events were unavailable. This transcript may be incomplete.',
@@ -5957,8 +6138,10 @@ function scheduleAssistantRender(record) {
 
 function markStreamingDone() {
   for (const record of state.reasoningItems.values()) {
+    if (record.card.dataset.streaming !== 'true') continue;
     record.card.dataset.streaming = 'false';
     record.label.textContent = 'Thoughts';
+    endActivity(record.card);
   }
   for (const record of state.assistantItems.values()) {
     record.article.dataset.streaming = 'false';
@@ -6050,6 +6233,7 @@ function appendReasoning(detail) {
   if (!record) {
     markStreamingDone();
     const card = node('details', 'tool-card reasoning-card');
+    card.dataset.streaming = 'true';
     card.open = false;
     const summary = node('summary', 'reasoning-summary');
     const label = node('span', 'tool-name reasoning-label', 'Thinking…');
@@ -6656,11 +6840,12 @@ function updateCommandGroup(group) {
   if (running) status.push(running === 1 ? 'Running' : `${running} running`);
   if (issues) status.push(`${issues} not completed`);
   setStatus(group.status, status.join(' · ') || 'Completed', issues ? 'error' : group.root.dataset.state);
+  updateActivity(group.root);
 }
 
 function appendCommandCard(card, target) {
   const history = state.historyRender;
-  const previous = (history?.target || dom.conversation).lastElementChild;
+  const previous = lastActivity(history?.target || dom.conversation);
   let group = commandGroups.get(previous);
   if (!group || group.closed || group.run !== (history?.run ?? state.run)) {
     group = { run: history?.run ?? state.run, count: 1, running: 1, issues: 0, closed: false };
@@ -6685,10 +6870,16 @@ function appendCommandCard(card, target) {
     commandGroups.set(group.root, group);
   }
   if (history) group.root.dataset.historySequenceEnd = String(history.sequence);
+  if (history && group.root.parentElement?.className === 'activity-group') {
+    group.root.parentElement.dataset.historySequenceEnd = String(history.sequence);
+  }
   group.target.textContent = target.textContent;
   group.target.title = target.title;
   if (target.dataset.unavailable) group.target.dataset.unavailable = 'true';
   else delete group.target.dataset.unavailable;
+  setActivityOpen(card);
+  trackActivity(group.root, previous);
+  activityBlocks.set(card, activityBlocks.get(group.root));
   group.body.append(card);
   group.count++;
   group.running++;
@@ -6754,6 +6945,7 @@ function startTool(detail) {
   }
   if (typeof detail.args_preview === 'string' && detail.args_preview) {
     const section = node('details', 'tool-arguments');
+    setActivityOpen(section, false);
     section.append(node('summary', '', `Raw arguments · ${toolName}`));
     section.append(node('pre', '', clip(detail.args_preview, MAX_TOOL_CHARS)));
     body.append(section);
@@ -6905,15 +7097,13 @@ function finishTool(detail) {
   }
   setRunStatus(`Tool finished: ${label}`, tone === 'error' ? 'error' : 'busy');
   if (record.group) finishCommandCard(record.group, status === 'Succeeded');
-  else if (record.kind === 'patch') {
-    if (status !== 'Succeeded') record.root.open = false;
-    else if (!record.userToggled) record.root.open = record.hasDiff;
-  }
   else if (!record.delegate?.start) {
-    const autoOpen = tone !== 'ok' && status !== 'Failed';
-    if (!record.userToggled) record.root.open = autoOpen;
-    else if (autoOpen) record.root.open = true;
+    const patch = record.kind === 'patch';
+    const autoOpen = patch ? status === 'Succeeded' && record.hasDiff : tone !== 'ok' && status !== 'Failed';
+    const force = patch ? status !== 'Succeeded' : autoOpen;
+    if (!record.userToggled || (state.verbosity === 'medium' && force)) setActivityOpen(record.root, autoOpen);
   }
+  endActivity(record.root);
 
   record.meta.replaceChildren();
   if (record.delegate?.role !== 'edit' && !delegated?.editReceipt) {
@@ -6939,7 +7129,8 @@ function markUnfinishedTools() {
       setStatus(record.status, 'No final result received', 'error');
       record.root.dataset.state = 'error';
       if (record.group) finishCommandCard(record.group, false);
-      else if (!record.delegate?.start) record.root.open = record.kind !== 'patch';
+      else if (!record.delegate?.start) setActivityOpen(record.root, record.kind !== 'patch');
+      endActivity(record.root);
       if (record.delegate?.start && record.delegate.role === 'edit') {
         state.delegateJobs.set(call, createHelperResponse(record, call, 'unknown'));
       }
@@ -6948,7 +7139,15 @@ function markUnfinishedTools() {
         : 'The run finished before this call reported a result'));
     }
   }
-  closeCommandGroup((state.historyRender?.target || dom.conversation).lastElementChild);
+  closeCommandGroup(lastActivity(state.historyRender?.target || dom.conversation));
+  if (!state.historyRender) {
+    for (const block of state.runBlocks || []) {
+      block.finished = true;
+      if (!state.liveTiming || state.replayingSession) block.started = null;
+      updateActivity(block.last);
+    }
+    state.runBlocks = null;
+  }
 }
 
 /* Approvals */
@@ -7141,6 +7340,7 @@ function updateUsage(detail) {
 
 function finishRun(detail, { fromSnapshot = false } = {}) {
   if (state.runTerminal) return;
+  if (fromSnapshot) state.liveTiming = false;
   const session = state.session;
   const run = state.run;
   const lastSeq = state.lastSeq;
