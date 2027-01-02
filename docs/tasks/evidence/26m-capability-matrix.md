@@ -203,7 +203,8 @@ separate decision and is not claimed here or by default packages.
   Development/Unrestricted and peer-entry refusals were probed; `check-peer-contract.py`
   passed offline (76 cases). These are historical prerequisite evidence and were not
   rerun on final `e0558d6a` Windows bytes. Native Cargo evidence at `dd1364d1` is in
-  [26L Windows](26l-windows.md); no crate changed between that revision and `e0558d6a`.
+  [26L Windows](26l-windows.md); `git diff --name-only dd1364d1..e0558d6a -- crates`
+  is empty (0 files), and 64a35c3f..e0558d6a has 0 `.rs` changes.
 - **Final-byte Windows checks (`e0558d6a`):** the native `windows-2025-vs2026` CI job
   passed `check-windows-package.py`, `check-terminal-package.py` (minimal archive),
   `check-release-cli.py` (Full and minimal) and `check-windows-sessions.py` (Full);

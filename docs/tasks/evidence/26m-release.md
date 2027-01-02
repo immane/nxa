@@ -1,9 +1,8 @@
 # Task 26M — final beta artifacts, acceptance and release record
 
-**Status (pre-publication):** M0–M4 complete for the `v0.7.0-beta.0` beta/prerelease
-on 2027-01-02; M5 initial review returned **PASS WITH CONDITIONS**, the required
-corrections are applied, and focused recheck plus M6 publication/M7 final audit
-remain pending. Final artifacts are the 22 files from release workflow build-only
+**Status (pre-publication):** M0–M4 complete and M5 independent review **PASS**
+for the `v0.7.0-beta.0` beta/prerelease on 2027-01-02; M6 publication and M7
+final audit remain pending explicit authorization. Final artifacts are the 22 files from release workflow build-only
 run `53272720901`: Linux, Windows and WebVM were built in attempt 1 and carried
 forward; macOS and `linux-sandbox` verification ran in attempt 2. All jobs
 resolved the branch ref to source commit
@@ -284,9 +283,10 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   resulting `main` merge commit (exact commit SHA recorded before tagging and
   in the M7 addendum). The tag target is a later documentation/evidence-only
   commit after build source `e0558d6a`; before tagging verify
-  `git merge-base --is-ancestor e0558d6a <tag>` succeeds,
-  `git diff --name-only e0558d6a..<tag>` contains only docs/evidence files, and
-  `docs/releases/v0.7.0-beta.0.md` is present at the tag.
+  `git merge-base --is-ancestor e0558d6a <main-commit>` succeeds,
+  `git diff --name-only e0558d6a..<main-commit>` contains only docs/evidence
+  files, and `docs/releases/v0.7.0-beta.0.md` is present at `<main-commit>`;
+  after pushing the tag re-run the ancestry/diff checks against the tag.
 - **Prevent a fresh tag-triggered build:** `.github/workflows/release.yml` runs
   on `push: tags: v*` and would rebuild and publish from its own bytes. Before
   creating the tag, temporarily disable the workflow
@@ -343,12 +343,31 @@ Accepted on the downloaded CI bytes, not on the local fallback build:
   mark 26M complete, update Task 26 status and delete the temporary plan file
   only after final PASS.
 
+## Independent review (M5)
+
+Static, read-only review by **Claude Opus 5.5** through **Kiro CLI 3.14.0**
+(`--model claude-opus-5.5 --effort high --workspace-trust untrusted
+--trust-tools=fs_read,grep,glob --no-interactive`) on 2027-01-02; the reviewer
+did not run commands/tests or independently hash binaries.
+
+- Initial verdict: **PASS WITH CONDITIONS** with seven required corrections:
+  attempt-1/attempt-2 artifact provenance and IDs; manifest-provenance limits;
+  explicit guarded publication plan; Gatekeeper/acquisition and conditional
+  Homebrew wording; shipped permission-mode security design/C3 text; Task 26
+  26M links and 26I joint-review status; separation of historical Windows
+  prerequisite probes from final `e0558d6a` bytes and effective Windows Full
+  features.
+- Corrections applied in commits `969cfd28`, `00e5574a`, and the record update
+  containing this section.
+- Focused recheck verdict: **PASS**, with no remaining required corrections.
+  Optional wording checks were applied (explicit pathspec/crate-delta evidence,
+  non-redundant Full feature wording, pre-tag `<main-commit>` checks).
+- Logs retained locally as `dist/26m-final/logs/m5-review.md`,
+  `m5-recheck.md` and `m5-recheck2.md` (ignored by Git).
+
 ## Review and publication status
 
-- **M5 independent review:** initial read-only Claude Opus 5.5 review on
-  2027-01-02 returned **PASS WITH CONDITIONS**; required corrections applied
-  (provenance/attempt attribution, manifest limits, publication plan,
-  acquisition limits, security/Task 26 document updates, Windows final-byte
-  boundary and effective features); focused recheck pending.
+- **M5 independent review:** **PASS** (initial PASS WITH CONDITIONS resolved by
+  focused recheck on 2027-01-02).
 - **M6 publication:** pending explicit authorization.
 - **M7 final audit and cleanup:** pending.
