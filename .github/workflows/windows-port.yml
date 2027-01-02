@@ -7,6 +7,7 @@ on:
       - 'crates/nxa-windows/**'
       - 'crates/nxa-server/src/main.rs'
       - 'crates/nxa-server/src/cli.rs'
+      - 'crates/nxa-server/src/cli/**'
       - 'crates/nxa-server/src/server.rs'
       - 'crates/nxa-server/src/server/**'
       - 'crates/nxa-server/Cargo.toml'
