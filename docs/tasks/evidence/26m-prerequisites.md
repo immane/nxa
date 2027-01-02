@@ -1,11 +1,10 @@
 # Task 26M — Prerequisites and packaging progress
 
-**Status:** In progress on 2027-01-02; **26M not accepted**. Repository HEAD
-is `36ecd429` (`fix/website-manual-provider-setup`). The macOS and Linux
-artifacts below were local `0.7.0-beta.0` verification builds from an earlier
-dirty worktree; the Windows artifacts were rebuilt cleanly from `36ecd429` and
-verified on native Windows x64 as recorded below. These are local verification
-builds, not published release candidates. The `0.7` line remains
+**Status:** Historical prerequisites and local implementation record for Task
+26M (2027-01-02). The local verification builds below preceded the final clean
+freeze; they are not the published artifacts. The final clean build source is
+`e0558d6a`, and the exact 22 release artifacts, acceptance, review and publish
+verification are in [26m-release.md](26m-release.md). The `0.7` line remains
 beta/prerelease; no stable `0.7.0` release is planned in Task 26.
 
 ## M0 — environment and blockers
@@ -29,7 +28,8 @@ beta/prerelease; no stable `0.7.0` release is planned in Task 26.
   verification results and the final native Windows 11 package/runtime
   results are below; interactive Windows/MXC acceptance remains open.
 - `kiro-cli` (Claude Opus 5.5 read-only reviewer) and `opencode` are installed;
-  no 26M independent review has occurred yet.
+  the 26M independent review and publish verification are recorded in
+  [26m-release.md](26m-release.md).
 
 ## M1 — operator matrix recorded
 
@@ -232,20 +232,22 @@ Verification on the final packages (logs under `dist/26m-windows/logs/`):
   --name-only dd1364d1..36ecd429 -- crates` is empty, and the current task
   rebuilt and exercised the final versioned Windows packages above.
 
-## Open items / not claimed
+## Historical open items (resolved or tracked by the final release record)
 
 - Windows interactive desktop/WebView2/tray and real MXC component acceptance
   remain unrun in this environment; the packed launcher, MXC-free checks and
   package/runtime verification above passed, while the opt-in pinned MXC ZIP
   check and packaged desktop handoff still require the separately delivered
-  component and a desktop session.
-- Final `0.7` beta version/tag freeze, clean rebuild off the final commit,
-  repinning and repeat acceptance; no stable `0.7.0` release is planned in
-  Task 26. A future stable release still requires Developer ID signing and
-  the applicable notarization/stapling policy.
+  component and a desktop session. This limitation carries into the 0.7 beta
+  release and the [Task 26W](../26w-windows-platform-parity.md) follow-up.
+- Final `0.7` beta version/tag freeze, clean rebuild and repeat acceptance are
+  now recorded in [26m-release.md](26m-release.md); no stable `0.7.0` release
+  is planned in Task 26, and a future stable release still requires Developer
+  ID signing and the applicable notarization/stapling policy.
 - Homebrew tap: public repository `immane/homebrew-tap` created 2027-01-02
-  (`main`, initial README). Push generated `nxa.rb` / `nxa-runtime.rb` and run
-  actual tap install once release tag/assets are available.
-- macOS Full DMG/App rebuild at the final version; full 26-scenario matrix,
-  compatibility/migration/capability/ownership documentation, release notes,
-  independent Opus review, publish verification and 26M closure remain open.
+  (`main`, initial README). Formula verification and post-publication push or
+  install status are recorded in [26m-release.md](26m-release.md).
+- Capability/compatibility/ownership/migration/distribution documentation is
+  in [26m-capability-matrix.md](26m-capability-matrix.md), release notes in
+  [v0.7.0-beta.0.md](../../releases/v0.7.0-beta.0.md), and final acceptance,
+  independent review and publish verification in [26m-release.md](26m-release.md).
