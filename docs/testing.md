@@ -153,7 +153,8 @@ variants:
 `scripts/package-release.py --variant minimal|server-web-tui|full` builds native
 macOS arm64 and Linux x86_64 `.tar.gz` archives with install metadata and
 SHA-256 sidecars. macOS builds use `release-package` and are code-signed with
-`NXA_CODESIGN_IDENTITY` (default ad-hoc; stable releases require Developer ID).
+`NXA_CODESIGN_IDENTITY` (default ad-hoc for the `0.7` beta; a future stable
+release requires Developer ID).
 Linux uses the size-focused `release-linux-package` profile. Windows builds
 `--variant minimal` through `packaging/windows/build.py` as a deterministic
 `.tar.gz`; its default `--variant full` keeps the existing desktop/portable ZIP.

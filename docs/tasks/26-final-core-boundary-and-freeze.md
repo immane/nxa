@@ -1,9 +1,9 @@
 # Task 26: Final core boundary and freeze
 
-**Status: In progress on `0.7.0-beta.0`. Completion releases `0.7.0`.** Keep `0.6.x` repair-only
+**Status: In progress on `0.7.0-beta.0`. Completion releases the `0.7` beta/prerelease; no stable `0.7.0` release is planned in Task 26.** Keep `0.6.x` repair-only
 under the [Task 25 policy](25-core-stabilization-and-modularization.md#version-and-freeze-policy).
-Target the boundary changes at `0.7.0`. Do not promote the version on design
-approval, prototype completion or a partial pass.
+Target the boundary changes at the `0.7` beta line. Do not promote to a stable
+version on design approval, prototype completion or a partial pass.
 
 ## Outcome
 
@@ -11,7 +11,7 @@ Ship a complete standalone agent with a small, stable extension protocol.
 Keep every shipped CLI, TUI, Web, desktop, Server and Headless surface, and
 basic local coding workflows, usable without an Extension Host, extra runtime
 or new resident process.
-Ship the macOS arm64 release at `0.7.0` with three default packages:
+Ship the macOS arm64 `0.7` beta/prerelease with three default packages:
 **Core/Server minimal** (CLI, `headless --stdio` and Server API, without TUI,
 Web or App), **server+web+tui** (CLI, `headless --stdio`, Server API, TUI and
 Web, without the desktop App), and **Full** (all surfaces together as the
@@ -25,9 +25,10 @@ measured but not gated. Publish each package's archive digest and enclosed
 payload digest separately; publish Full's signed `Contents/Resources/nxa`
 payload digest separately from its DMG digest so
 [NXA Standard](29-external-feature-parity.md#macos-distribution) can reuse the
-exact Full binary at Task 29 unless it names another variant. Stable macOS
-distribution requires Developer ID signing; ad-hoc signing is limited to
-prerelease candidates.
+exact Full binary at Task 29 unless it names another variant. The `0.7` line
+remains beta/prerelease and uses ad-hoc signing for this release; a future
+stable release requires Developer ID signing and the applicable notarization
+policy.
 An independent client must also be able to use the engine without the bundled UI.
 
 The core owns execution, admission, permissions, human approval, credentials,
@@ -67,7 +68,7 @@ Default release variants:
   together, preserving the contract-complete standalone distribution and the
   single multicall binary that avoids duplicate static linking.
 
-**Default packaging decision (2027-01-02):** The `0.7.0` minimal and
+**Default packaging decision (2027-01-02):** The `0.7` beta minimal and
 server+web+tui packages, and the macOS Full package, keep
 `session-tasks-internal` and omit `container`. The existing Windows Full
 desktop/portable package keeps its current `windows-beta` feature set and
@@ -103,9 +104,10 @@ Rules:
   size separately. Minimal and server+web+tui are measured but have no floppy
   gate; only the Full DMG must stay strictly below `1,474,560` bytes.
 - macOS minimal and server+web+tui must run from the supported Homebrew and
-  `.tar.gz` acquisition paths without Gatekeeper prompts. Stable artifacts
-  require Developer ID signing; browser-downloaded quarantine cleanliness and
-  any required notarization/stapling must be recorded separately in 26M.
+  `.tar.gz` acquisition paths without Gatekeeper prompts. The `0.7` line remains
+  beta/prerelease and may use ad-hoc signing; a future stable release requires
+  Developer ID signing plus any notarization/stapling needed for
+  browser-downloaded quarantine cleanliness, recorded separately in 26M.
 - Task 28 defines the
   [distribution profile](27-external-extension-host-and-ecosystem.md#distribution-profiles)
   format; Task 29 ships the Core and Standard macOS profiles using published
@@ -126,7 +128,7 @@ without a host. Task 26 proves the public interfaces with a minimal peer;
 
 Use the [approval and profile rules](../design/06-security.md#planned-approval-and-profile-rules)
 for all four decisions. No LLM reviewer, profile catalog or production
-orchestrator is required to ship `0.7.0`.
+orchestrator is required to ship the `0.7` beta.
 
 ## Extraction and restoration
 
@@ -142,14 +144,15 @@ minimal external replacement through public capabilities.
 Separate policy from private runtime calls and list the public operations
 needed by the Rust SDK for Task 28. If the proof fails, retain
 the behavior or resolve the gap before freezing. At 26M publish the extraction
-list, interim availability, migration instructions and test evidence with
-`0.7.0`. Full production restoration is the first priority after Task 28.
+list, interim availability, migration instructions and test evidence with the
+`0.7` beta release. Full production restoration is the first priority after
+Task 28.
 
 ## Scope of Tasks 30–32
 
 Start Task 26 directly after Task 25. Before release, prove each reusable primitive
 through the public protocol. Do not add feature-specific commands, storage,
-policy or UI to the core. Only the middle column gates `0.7.0`.
+policy or UI to the core. Only the middle column gates the `0.7` beta release.
 
 | Specification | Task 26 minimal external proof | Post-freeze delivery |
 | --- | --- | --- |
@@ -446,7 +449,7 @@ and fixtures in the contracts before freezing them.
   evidence conditions closed in the candidate record. These 26L DMG results
   remain historical evidence; the 26M operator matrix supersedes the final
   distribution formats and the Full-DMG-only size gate. 26M remains open.
-- [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates,
+- [ ] **26M — Freeze and release the `0.7` beta.** Require all preceding gates,
   including 26J review condition C3.
   Record the capability matrix, compatibility fixtures, ownership, migration
   notes, feature-variant distribution metadata and signed artifact digests.
@@ -454,8 +457,10 @@ and fixtures in the contracts before freezing them.
   server+web+tui (`.tar.gz` + Homebrew) plus Full DMG; Linux x86_64 minimal and
   server+web+tui (`.tar.gz`); Windows x64 minimal (`.tar.gz`) plus Full
   desktop/portable package; i686 WebVM unchanged. Verify the final versioned
-  artifacts, repeating acceptance if a binary changes. Stable signing requires
-  Developer ID; ad-hoc is limited to prerelease candidates. Publish `0.7.0`
+  artifacts, repeating acceptance if a binary changes. The `0.7` release stays
+  beta/prerelease and uses ad-hoc signing; do not publish a stable `0.7.0`
+  release in Task 26. Developer ID signing and stable-release notarization
+  remain deferred to a future stable release. Publish the `0.7` beta/prerelease
   and hand off to Task 27. Current prerequisites, local beta packaging results
   and blockers: [26m-prerequisites.md](evidence/26m-prerequisites.md).
 

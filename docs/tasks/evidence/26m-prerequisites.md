@@ -1,10 +1,10 @@
 # Task 26M — Prerequisites and packaging progress
 
 **Status:** In progress on 2027-01-02; **26M not accepted**. Worktree is
-uncommitted on top of `17749a79` (`fix/website-manual-provider-setup`).
-Stable `0.7.0` has not been versioned, signed with Developer ID, published or
-marked complete. The artifacts recorded here are local `0.7.0-beta.0`
-verification builds from the dirty worktree, not release candidates.
+uncommitted on top of `17749a79` (`fix/website-manual-provider-setup`). The
+`0.7` line remains beta/prerelease; no stable `0.7.0` release is planned in
+Task 26. The artifacts recorded here are local `0.7.0-beta.0` verification
+builds from the dirty worktree, not release candidates.
 
 ## M0 — environment and blockers
 
@@ -14,10 +14,10 @@ verification builds from the dirty worktree, not release candidates.
   `target/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild`; Swift VFS
   overlay already present at `dist/26low.pRlpuX/swift-fresh-overlay/swiftc`.
 - `security find-identity -v -p codesigning` returned **0 valid identities**.
-  Developer ID is a stable-release prerequisite per operator policy, and the
-  operator decided on 2027-01-02 **not to publish a stable release now**, so
-  stable `0.7.0` publication and 26M closure remain deferred. Ad-hoc signing
-  remains prerelease-only.
+  Per operator policy, Developer ID signing and notarization are prerequisites
+  only for a future stable release. The `0.7` line remains beta/prerelease, so
+  ad-hoc signing is the signing policy for this beta release and Developer ID
+  is not a `0.7` release blocker; stable signing/notarization remain deferred.
 - Runtime verification used freshly supplied operator VM access (credentials
   and host address are not stored in the repository); the VM was Ubuntu
   26.04.1 LTS, kernel `7.0.0-56-generic`, x86_64, Python 3.14.4 with no `nxa`
@@ -49,9 +49,10 @@ with Container omitted. Windows Full keeps its existing `windows-beta`
 features and packaging. Operator Homebrew metadata (2027-01-02): repository
 `immane/homebrew-tap`, tap `immane/tap`, standard formula `nxa`
 (server+web+tui) and runtime formula `nxa-runtime` (minimal); both install
-executable `nxa` and declare a mutual conflict. A read-only
-`git ls-remote https://github.com/immane/homebrew-tap.git` at check time
-reported repository not found; the tap still needs creation/initial push.
+executable `nxa` and declare a mutual conflict. The public repository
+`immane/homebrew-tap` was created on 2027-01-02 with default branch `main` and
+initial README; formula files are not pushed yet because the release tag/assets
+are not published.
 
 ## M2 — implementation changes
 
@@ -163,14 +164,15 @@ published.
 
 ## Open items / not claimed
 
-- Developer ID certificate, notarization/stapling policy and stable `0.7.0`
-  signing; operator decided not to publish a stable release now. No version
-  bump or stable release yet.
+- Final `0.7` beta version/tag freeze, clean rebuild off the final commit,
+  repinning and repeat acceptance; no stable `0.7.0` release is planned in
+  Task 26. A future stable release still requires Developer ID signing and
+  the applicable notarization/stapling policy.
 - Windows native/CI build and interactive/MXC acceptance on new packages
   (Linux Docker/VM results are recorded above).
-- Homebrew tap repository creation/initial push (read-only `git ls-remote`
-  reported `immane/homebrew-tap` not found), final release URLs and actual tap
-  install against generated `nxa.rb` / `nxa-runtime.rb` formula files.
+- Homebrew tap: public repository `immane/homebrew-tap` created 2027-01-02
+  (`main`, initial README). Push generated `nxa.rb` / `nxa-runtime.rb` and run
+  actual tap install once release tag/assets are available.
 - macOS Full DMG/App rebuild at the final version; full 26-scenario matrix,
   compatibility/migration/capability/ownership documentation, release notes,
   independent Opus review, publish verification and 26M closure remain open.
