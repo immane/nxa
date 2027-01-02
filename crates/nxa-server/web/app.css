@@ -1836,6 +1836,7 @@ kbd,
 
 /* Tool activity */
 
+.activity-group,
 .tool-card,
 .command-group {
   min-width: 0;
@@ -1849,6 +1850,7 @@ kbd,
   margin-top: -22px;
 }
 
+.activity-group > summary,
 .tool-card > summary,
 .command-group > summary {
   display: flex;
@@ -1859,11 +1861,13 @@ kbd,
   list-style: none;
 }
 
+.activity-group > summary::-webkit-details-marker,
 .tool-card > summary::-webkit-details-marker,
 .command-group > summary::-webkit-details-marker {
   display: none;
 }
 
+.activity-group > summary::after,
 .tool-card > summary::after,
 .command-group > summary::after {
   content: "›";
@@ -1872,10 +1876,16 @@ kbd,
   transition: transform 120ms ease;
 }
 
+.activity-title {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .reasoning-card > summary::after {
   content: none;
 }
 
+.activity-group[open] > summary::after,
 .tool-card[open] > summary::after,
 .command-group[open] > summary::after {
   transform: rotate(90deg);
@@ -1965,9 +1975,18 @@ button.helper-inspect:hover:not(:disabled) {
   overflow-wrap: anywhere;
 }
 
-.tool-card:not([data-kind="exec"])[data-state="running"] .tool-name {
-  color: var(--warning);
-  animation: blink 1.6s ease-in-out infinite;
+.activity-group > summary > .tool-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity-group > summary > .tool-target {
+  flex: 1;
+}
+
+.activity-group > details {
+  margin-inline-start: 12px;
 }
 
 .command-group-label {
@@ -1980,17 +1999,20 @@ button.helper-inspect:hover:not(:disabled) {
   padding-inline-start: 12px;
 }
 
-.tool-card[data-kind="exec"][data-state="running"] .tool-name,
+.reasoning-card[data-streaming="true"] .reasoning-label,
+:is(.activity-group, .tool-card)[data-state="running"] > summary > .tool-name,
 .command-group[data-state="running"] .command-group-label {
   color: var(--warning);
 }
 
 @supports (background-clip: text) {
   @media (prefers-reduced-motion: no-preference) {
-    .tool-card[data-kind="exec"][data-state="running"] .tool-name,
-    .command-group[data-state="running"] .command-group-label {
+    #run-status[data-state="busy"],
+    .reasoning-card[data-streaming="true"] .reasoning-label,
+    :is(.activity-group, .tool-card, .command-group)[data-state="running"] > summary > :is(.tool-name, .command-group-label, .tool-target) {
       background: linear-gradient(110deg, var(--warning) 35%, var(--fg) 50%, var(--warning) 65%);
       background-size: 250% 100%;
+      -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
       animation: command-shimmer 1.8s linear infinite;

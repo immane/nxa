@@ -172,6 +172,13 @@ Longer histories and larger tools can use more memory.
 
 ## Phones and small computers
 
+**Session display.** In Web and App, **Settings → Session → Verbosity** controls
+tool calls, commands and thoughts locally. **None** and **Low** show the latest
+step throughout a run. When it ends, **None** hides activity and **Low** keeps
+each group collapsed with a step count and elapsed time when available.
+**Medium** is the default.
+**High** expands calls, and **Full** expands thoughts too.
+
 **Phones and tablets.** On narrow screens, the Web client tucks the sidebar
 into a drawer and lets you switch projects from the message composer. To
 reach nxa running on another machine, you'll need a secure tunnel to that

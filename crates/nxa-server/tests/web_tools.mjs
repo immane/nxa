@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { label } from '../web/i18n.mjs';
 
 // Only the DOM operations used by tool cards; no network or provider is needed.
 class Element {
@@ -14,9 +15,23 @@ class Element {
     this.listeners = {};
   }
   append(...children) {
-    for (const child of children) child.parent = this;
+    for (const child of children) {
+      if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
+      child.parent = this;
+      child.isConnected = this.isConnected;
+    }
     this.children.push(...children);
   }
+  before(child) {
+    child.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this), 0, child);
+  }
+  get parentElement() { return this.parent; }
+  get previousElementSibling() { return this.parent.children[this.parent.children.indexOf(this) - 1]; }
+  get firstElementChild() { return this.children[0]; }
+  get classList() { return { contains: name => this.className?.split(' ').includes(name) }; }
+  matches(selector) { return selector.split(', ').some(part => this.classList.contains(part.slice(1))); }
+  querySelector(selector) { return this.children.find(child => child.matches(selector)); }
   get lastElementChild() { return this.children.at(-1) ?? null; }
   replaceWith(element) {
     element.parent = this.parent;
@@ -33,6 +48,7 @@ class Element {
 function fixture() {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const conversation = new Element('div');
+  conversation.isConnected = true;
   const dialog = new Element('dialog');
   const dialogFields = new Map();
   dialog.querySelector = (selector) => {
@@ -44,6 +60,8 @@ function fixture() {
   const ticks = [];
   const context = vm.createContext({
     AbortController,
+    label,
+    performance: { now: () => 0 },
     document: {
       createElement: (tag) => new Element(tag),
       createTextNode: (text) => new Element('#text', text),
@@ -52,7 +70,8 @@ function fixture() {
     api: (path, { signal }) => new Promise(resolve => requests.push({ path, signal, resolve })),
     setTimeout: (tick) => ticks.push(tick),
     renderMarkdown: (prose, text) => { prose.textContent = `Markdown: ${text}`; },
-    dom: { conversation },
+    dom: { conversation, welcome: {} },
+    updateJumpLatest() {},
     flushText() {},
     markStreamingDone() {},
     setRunStatus() {},
@@ -67,12 +86,8 @@ function fixture() {
     const MAX_TOOL_CHARS = 64000;
     const HIDDEN_TOOL_NAMES = new Set(['host_read', 'host_list']);
     const state = { tools: new Map(), delegateJobs: new Map(), approvals: new Map(), run: 'run-1', session: 'session-1', lastSeq: null };
-    function appendNode(card) {
-      closeCommandGroup(dom.conversation.lastElementChild);
-      if (state.historyRender) card.dataset.historySequence = String(state.historyRender.sequence);
-      card.isConnected = true;
-      dom.conversation.append(card);
-    }
+    state.verbosity = 'medium';
+    ${source.slice(source.indexOf('function appendNode('), source.indexOf('/* Notices */'))}
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function hasStreamGap('), source.indexOf('/* Markdown */'))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
@@ -382,6 +397,74 @@ test('command outcomes never change the user’s disclosure choice', () => {
     finishTool({ call: 'failed', outcome: { status: 'Failed' } });`);
   assert.equal(cards[1].open, false);
   assert.match(cards[1].children[0].textContent, /Failed/);
+});
+
+test('compact activity follows the newest running call and keeps only low history visible', () => {
+  for (const level of ['none', 'low']) {
+    const { cards, run } = fixture();
+    run(`state.verbosity = '${level}';
+      startTool({ call: 'first', tool: 'host_exec', args_preview: '{"argv":["echo","first"]}' });
+      startTool({ call: 'second', tool: 'host_search', args_preview: '{"pattern":"second"}' });`);
+    assert.equal(cards.length, 1);
+    const group = cards[0];
+    assert.equal(group.hidden, false);
+    assert.doesNotMatch(group.firstElementChild.textContent, /echo first/);
+    run(`finishTool({ call: 'second', outcome: { status: 'Succeeded' } });`);
+    assert.match(group.firstElementChild.textContent, /echo first/);
+    run(`startTool({ call: 'third', tool: 'host_exec', args_preview: '{"argv":["echo","third"]}' });
+      startTool({ call: 'fourth', tool: 'host_exec', args_preview: '{"argv":["echo","fourth"]}' });`);
+    assert.match(group.firstElementChild.textContent, /echo fourth/);
+    run(`finishTool({ call: 'fourth', outcome: { status: 'Succeeded' } });`);
+    assert.match(group.firstElementChild.textContent, /echo third/);
+    run(`for (const call of ['first', 'third']) finishTool({ call, outcome: { status: 'Succeeded' } });`);
+    assert.equal(group.hidden, false, 'the last step remains visible between calls');
+    assert.match(group.firstElementChild.textContent, /echo fourth/);
+    run('markUnfinishedTools()');
+    assert.equal(group.hidden, level === 'none');
+    if (level === 'low') assert.equal(group.firstElementChild.textContent, '4 steps');
+    assert.ok(!group.open);
+    run(`appendNode(node('p', '', 'Progress')); startTool({ call: 'next', tool: 'host_exec' });`);
+    assert.equal(cards.length, 3);
+    assert.equal(cards[2].hidden, false);
+  }
+});
+
+test('low times each activity block through its last outcome, excluding the final reply', () => {
+  const { cards, run } = fixture();
+  run(`state.verbosity = 'low';
+    state.liveTiming = true;
+    let time = 0;
+    performance.now = () => time;
+    startTool({ call: 'a', tool: 'host_exec' });
+    time = 1000;
+    startTool({ call: 'b', tool: 'host_exec' });
+    finishTool({ call: 'b', outcome: { status: 'Succeeded' } });
+    time = 83000;
+    finishTool({ call: 'a', outcome: { status: 'Succeeded' } });
+    appendNode(node('p', '', 'Progress'));
+    startTool({ call: 'c', tool: 'host_search' });
+    time = 88000;
+    finishTool({ call: 'c', outcome: { status: 'Succeeded' } });
+    time = 120000;
+    markUnfinishedTools()`);
+  assert.equal(cards[0].firstElementChild.textContent, 'Worked for 1m 23s · 2 steps');
+  assert.equal(cards[2].firstElementChild.textContent, 'Worked for 5s · 1 step');
+});
+
+test('high and full expand command groups, individual calls and arguments even after completion', () => {
+  for (const level of ['high', 'full']) {
+    const { cards, run } = fixture();
+    run(`state.verbosity = '${level}';
+      for (const call of ['a', 'b']) {
+        startTool({ call, tool: 'host_exec', args_preview: '{}' });
+        finishTool({ call, outcome: { status: 'Succeeded' } });
+      }`);
+    assert.equal(cards[0].open, true);
+    for (const card of cards[0].lastElementChild.children) {
+      assert.equal(card.open, true);
+      assert.equal(card.lastElementChild.querySelector('.tool-arguments').open, true);
+    }
+  }
 });
 
 test('adjacent commands share one collapsed row and summarize running and unsuccessful calls', () => {
